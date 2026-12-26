@@ -1,5 +1,15 @@
 # DeepSeek Harness Desktop
 
+> **A personal note from the author**
+>
+> I built this project with DeepSeek Harness. My coding knowledge is limited,
+> but I wanted an app for myself — a native Linux application that lets me use
+> the Harness on my computer without opening a browser. I hope it makes life a
+> little less complicated for other Linux users too, and leaves more room to
+> enjoy creating things.
+>
+> — CEsarABC
+
 A native Linux desktop shell for [DeepSeek Harness][dsh]. It puts the real DSH
 Web UI in one GTK window rendered by the system **WebKitGTK** engine and runs
 or attaches to the DSH Host for you — including an optional background Host
