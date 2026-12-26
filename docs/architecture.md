@@ -60,8 +60,10 @@ bin/dsh-desktop
              ├─ Gtk.Stack
              │   ├─ WebKit2.WebView  ── HTTP/WebSocket ── DSH Host
              │   ├─ loading page
+             │   ├─ first-run setup page (doctor checks)
              │   └─ error page
              ├─ HostManager (threaded lifecycle)
+             ├─ BackgroundHostDialog (status + enable/disable/restart)
              └─ popup windows (rare, local DSH UI only)
 ```
 
@@ -73,6 +75,9 @@ systemd --user
      └─ bin/dsh-desktop-host → HostManager → DSH Host
          └─ runtime state + lock → the desktop app attaches
 ```
+
+The optional unit is written by `service_manage.py`, which `install.sh
+--with-service` and the app's Background Host dialog both use.
 
 ### Host process management (`host.py`)
 
@@ -134,8 +139,60 @@ waiting for a newly published launch URL. Uninstall stops and disables it and
 removes both the unit and the runtime state. Full operational details are in
 [background-host.md](background-host.md).
 
+### Background host management from the app
+
+`service_manage.py` is GTK-free and owns the user unit path, unit rendering
+(escaping systemd specifiers in the executable path), atomic unit writing, and
+the `systemctl --user` sequences. Both `install.sh --with-service` and the
+app's **Background Host** dialog call it, so they cannot drift.
+
+- `enable_service()` renders/installs the unit, runs `daemon-reload`, enables
+  it at login, clears any old runtime state, starts or restarts the unit and
+  waits for a freshly published Host URL. If the service is already active the
+  app enables it without a restart unless the installer asked for one.
+- `disable_service()` runs `systemctl --user disable --now` and waits for the
+  unit to stop. It keeps the unit file so the dialog can show "installed,
+  stopped".
+- `restart_service()` restarts only the user unit and waits for the new URL.
+- `service_status()` reports not installed, installed/stopped, active with its
+  port, user-systemd-unavailable, or an unmanaged background host.
+
+The dialog never stops a background Host that does not belong to the unit. If
+the window currently owns a local Host, enabling the unit stops that local
+Host first so the fixed port 3088 is free; after the service is ready the
+window reattaches to it. On failure the dialog shows the systemd status and
+journal commands. Without a user systemd manager it explains the limitation
+and leaves the app in managed mode. Closing the window quits the shell; only
+the enabled service survives.
+
+### First-run setup and diagnostics
+
+`doctor.py` contains no GTK/WebKit imports. It provides:
+
+- stable checks for Python 3.10+, PyGObject/GTK 3/WebKitGTK 4.1, a resolvable
+  `dsh` whose `--version` works, Node.js and the optional user systemd manager;
+- a distro/package hint mapping driven by `/etc/os-release` (Fedora,
+  Debian/Ubuntu, Arch, openSUSE, otherwise the generic README requirements);
+- text output (one check per line with an inline fix), a token-redacted JSON
+  support report, and the optional `--test-host` check that uses port 0;
+- a private launcher log `$XDG_STATE_HOME/dsh-desktop/launcher.log`.
+
+The app runs the same checks in a worker thread at startup. When the saved
+setup marker is missing or a required check fails, the stack shows the setup
+page with the check rows, selectable/copyable fixes, **Check Again** and
+**Continue**. Continue starts the normal Host; the setup marker is saved only
+after the Web UI actually loads. If `--url` is used, the attach path does not
+require the managed-host runtime, so the `dsh`/Node checks are omitted from the
+setup report. The missing-GTK path cannot show a GTK window, so `main.py`
+prints the doctor report, writes the log and tries `zenity`, `kdialog` or
+`xmessage` for a visible error.
+
 ### Failure states
 
+- **Prerequisite failure:** the setup page lists the checks with failing ones
+  highlighted; Continue stays insensitive until all required checks pass.
+  The same report is available from `--doctor`, including when GTK itself is
+  missing.
 - **Host start failure:** title, concise message, diagnostics (mode, profile,
   executable, working directory, command, redacted URL, running state and the
   last host output), Copy Details, Try Again, and Open Host in Browser when a
@@ -150,6 +207,9 @@ removes both the unit and the runtime state. Full operational details are in
 - **Background host disappears:** the monitor replaces the page with a native
   error page that names the user service; it reattaches automatically when a
   new service instance publishes its launch URL.
+- **Background host action fails:** the Background Host dialog shows the
+  `systemctl --user status` and `journalctl --user` commands to investigate;
+  only the managed unit is ever stopped or restarted.
 
 The GTK thread never blocks on host stdout. Host start runs in a daemon
 thread, then hands the result back with `GLib.idle_add`. All WebKit and GTK
@@ -256,9 +316,18 @@ window is destroyed, so no blank helper windows linger after sign-in.
 ## Security model
 
 - The managed Host is loopback-only by default. The app does not pass `--host`.
+- The shipped background unit is loopback-only too. Phone access requires a
+  Host the user starts or configures with `--host`, `--public-url`,
+  `--trusted-host` and TLS/VPN; the README documents DSH's own Remote
+  connection and its warnings. The app never starts a reachable Host itself.
 - The launch token is never written to diagnostics. It is present in the
   WebView URL and in the user-requested "Open Host in Browser" action, as DSH
   requires it for authentication.
+- `--doctor` and setup redact URLs/tokens, and `--test-host` uses an ephemeral
+  port and never touches the canonical 3088 Host. The launcher log is mode
+  0600 inside a 0700 directory.
+- Setup and background management never run `sudo`, install packages or DSH,
+  or change DSH profiles/credentials. Package commands are display-only.
 - The background host's tokenized URL is stored in a per-user runtime file
   with mode 0600 inside a mode 0700 directory. The file is removed on a clean
   service stop; the lock prevents a stale file from being trusted.

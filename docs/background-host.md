@@ -6,6 +6,12 @@ optional background-host mode. It keeps DSH alive after the window closes, so
 DSH automation tasks keep running, while the memory-heavy WebKit window is
 gone.
 
+The same user unit can be installed and controlled from the app: open
+**menu → Background Host…**. The dialog shows whether the unit is not
+installed, installed but stopped, or active (with its port), and has
+**Enable at Login and Start**, **Stop and Disable** and **Restart Now**
+controls. No root is involved.
+
 ## Install and enable
 
 Close any running DeepSeek Harness Desktop window first. If the window owns a
@@ -40,6 +46,15 @@ need a different profile, port or working directory, then run
 auto-attaches when the service profile and `DSH_HOME` match the app's own
 settings; use the matching `--profile` when appropriate.
 
+The app's **Background Host** dialog installs the exact same unit with the same
+rendering and systemctl sequence as `install.sh --with-service` (both call
+`dsh_desktop.service_manage`). Enabling it from a window that currently owns a
+local Host stops that window's Host and switches the window to the background
+Host once it is ready, so the fixed port does not conflict. A background Host
+started outside this unit is never stopped or restarted by the dialog; it
+reports the situation instead. If a Host from another terminal or browser tab
+is using 3088, stop that one separately and try again.
+
 Install without `--with-service` (or do not enable the unit) if you prefer the
 window-owned Host, which stops when the window closes. If a unit was previously
 enabled, disable it to return to managed mode:
@@ -47,6 +62,8 @@ enabled, disable it to return to managed mode:
 ```bash
 systemctl --user disable --now dsh-desktop-host.service
 ```
+
+You can do the same from the app's **Background Host** dialog.
 
 ## What the app does
 
@@ -130,6 +147,10 @@ special setups. The installer and service read the same override.
   (subject to the usual user-session caveats).
 - A normal Linux desktop with a working `systemctl --user` is required for the
   unit integration. The core app still works without systemd in managed mode.
+- The v0.3 app has no GUI autostart or tray. Closing the window quits the
+  desktop shell; only the background Host service survives. Use
+  `loginctl enable-linger "$USER"` if the service must run without an
+  interactive login.
 - `./uninstall.sh` stops and disables the unit if present, removes the unit and
   app files, and removes the token state file. It does not remove DSH
   profiles, settings, or WebKit's app profile.
