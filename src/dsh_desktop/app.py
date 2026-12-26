@@ -1,0 +1,1571 @@
+"""GTK 3 + WebKitGTK 4.1 shell for the DeepSeek Harness Web UI.
+
+The native layer intentionally does not reimplement the Harness frontend.  It
+runs the real DSH Web app in a single GTK window and owns the host process,
+navigation policy, dialogs, downloads and lifecycle.  That keeps every DSH
+feature available while avoiding a second browser installation.
+"""
+from __future__ import annotations
+
+import sys
+import threading
+from pathlib import Path
+from urllib.parse import urlsplit
+
+import gi
+
+gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
+gi.require_version("WebKit2", "4.1")
+
+from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk, Pango, WebKit2  # noqa: E402
+
+from . import __version__  # noqa: E402
+from .cli import Options  # noqa: E402
+from .host import HostManager, HostSpec, redact_url  # noqa: E402
+from .paths import ICON_PATH, STYLE_PATH  # noqa: E402
+from .service_state import active_service, effective_dsh_home  # noqa: E402
+from .state import UiState, default_state_path  # noqa: E402
+
+APP_ID = "dev.harness.DshDesktop"
+APP_TITLE = "DeepSeek Harness"
+APP_NAME = "DeepSeek Harness Desktop"
+LOAD_TIMEOUT_SECONDS = 45
+HOST_MONITOR_SECONDS = 2
+
+
+# --------------------------------------------------------------------------- helpers
+def _load_window_icon() -> GdkPixbuf.Pixbuf | None:
+    try:
+        return GdkPixbuf.Pixbuf.new_from_file_at_size(str(ICON_PATH), 128, 128)
+    except GLib.Error:
+        return None
+
+
+def _make_label(
+    text: str = "",
+    *,
+    style_class: str | None = None,
+    wrap: bool = False,
+    max_chars: int = 72,
+    selectable: bool = False,
+    xalign: float = 0.0,
+) -> Gtk.Label:
+    label = Gtk.Label(label=text)
+    label.set_xalign(xalign)
+    if wrap:
+        label.set_line_wrap(True)
+        label.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR)
+        label.set_max_width_chars(max_chars)
+    label.set_selectable(selectable)
+    if style_class:
+        label.get_style_context().add_class(style_class)
+    return label
+
+
+def _button_label(label: str, style_class: str | None = None) -> Gtk.Button:
+    button = Gtk.Button.new_with_label(label)
+    if style_class:
+        button.get_style_context().add_class(style_class)
+    return button
+
+
+def _save_uri(uri: str, parent: Gtk.Window | None) -> bool:
+    """Hand an external http(s)/mailto URI to the desktop's default handler."""
+
+    try:
+        scheme = urlsplit(uri).scheme.lower()
+    except ValueError:
+        scheme = ""
+    if scheme not in {"http", "https", "mailto"}:
+        _alert(parent, "Link not opened", f"This link uses an unsupported scheme: {uri}")
+        return False
+    try:
+        launched = Gio.AppInfo.launch_default_for_uri(uri, None)
+    except GLib.Error as exc:
+        _alert(
+            parent,
+            "Could not open the link",
+            f"{uri}\n\n{exc.message}",
+        )
+        return False
+    if launched is False:
+        _alert(parent, "Could not open the link", f"No application is registered for {uri}")
+        return False
+    return True
+
+
+def _alert(parent: Gtk.Window | None, title: str, message: str) -> None:
+    dialog = Gtk.MessageDialog(
+        transient_for=parent,
+        modal=True,
+        message_type=Gtk.MessageType.ERROR,
+        buttons=Gtk.ButtonsType.OK,
+        text=title,
+    )
+    dialog.format_secondary_text(message)
+    dialog.run()
+    dialog.destroy()
+
+
+def _is_internal_uri(uri: str | None, base_url: str | None) -> bool:
+    """Whether *uri* belongs to the running Harness rather than the outside Web."""
+
+    if not uri:
+        return True
+    lower = uri.lower()
+    if lower == "about:blank" or lower.startswith(("about:", "blob:", "data:", "javascript:")):
+        return True
+    try:
+        parts = urlsplit(uri)
+    except ValueError:
+        return False
+    scheme = parts.scheme.lower()
+    if scheme in {"dsh-resource", "dsh-app", "file"}:
+        return True
+    if scheme not in {"http", "https"}:
+        return False
+    try:
+        base = urlsplit(base_url or "")
+    except ValueError:
+        return False
+    return (
+        scheme == base.scheme.lower()
+        and bool(parts.netloc)
+        and parts.netloc.lower() == base.netloc.lower()
+    )
+
+
+def _download_notification(app: Gtk.Application, title: str, body: str) -> None:
+    notification = Gio.Notification.new(title)
+    notification.set_body(body)
+    app.send_notification("dsh-download", notification)
+
+
+def install_webview_settings(webview: WebKit2.WebView, *, debug: bool, zoom: float) -> None:
+    settings = webview.get_settings()
+    # These are all documented WebKitGTK 4.1 properties.  Keep them explicit so
+    # the security-relevant defaults are visible in one place.
+    for name, value in (
+        ("enable-javascript", True),
+        ("enable-developer-extras", debug),
+        ("enable-write-console-messages-to-stdout", debug),
+        ("javascript-can-open-windows-automatically", False),
+        ("javascript-can-access-clipboard", False),
+        ("media-playback-requires-user-gesture", True),
+        ("allow-file-access-from-file-urls", False),
+        ("allow-universal-access-from-file-urls", False),
+    ):
+        try:
+            settings.set_property(name, value)
+        except TypeError:
+            pass
+    webview.set_zoom_level(zoom)
+    webview.set_hexpand(True)
+    webview.set_vexpand(True)
+
+
+def _ask_user_media(parent: Gtk.Window | None, request: WebKit2.UserMediaPermissionRequest) -> bool:
+    devices = []
+    if WebKit2.user_media_permission_is_for_audio_device(request):
+        devices.append("microphone")
+    if WebKit2.user_media_permission_is_for_video_device(request):
+        devices.append("camera")
+    if WebKit2.user_media_permission_is_for_display_device(request):
+        devices.append("screen")
+    if not devices:
+        return False
+    if len(devices) == 1:
+        description = devices[0]
+    else:
+        description = ", ".join(devices[:-1]) + " and " + devices[-1]
+    dialog = Gtk.MessageDialog(
+        transient_for=parent,
+        modal=True,
+        message_type=Gtk.MessageType.QUESTION,
+        buttons=Gtk.ButtonsType.NONE,
+        text=f"Allow {description} access?",
+    )
+    dialog.format_secondary_text(
+        f"DeepSeek Harness requested your {description} for local DSH features "
+        "such as voice input. Only allow this if you started the action. "
+        "Other websites cannot ask the desktop shell for this permission."
+    )
+    dialog.add_button("_Cancel", Gtk.ResponseType.CANCEL)
+    allow = dialog.add_button("_Allow", Gtk.ResponseType.OK)
+    allow.get_style_context().add_class("suggested-action")
+    dialog.set_default_response(Gtk.ResponseType.CANCEL)
+    response = dialog.run()
+    dialog.destroy()
+    return response == Gtk.ResponseType.OK
+
+
+def install_permissions(webview: WebKit2.WebView, base_url_getter, parent_getter) -> None:
+    """Handle browser permissions for the local Harness."""
+
+    def on_permission_request(view: WebKit2.WebView, request, *_args) -> bool:
+        if not _is_internal_uri(view.get_uri(), base_url_getter()):
+            request.deny()
+            return True
+        if isinstance(
+            request,
+            (WebKit2.ClipboardPermissionRequest, WebKit2.NotificationPermissionRequest),
+        ):
+            request.allow()
+        elif isinstance(request, WebKit2.UserMediaPermissionRequest):
+            if _ask_user_media(parent_getter(), request):
+                request.allow()
+            else:
+                request.deny()
+        else:
+            request.deny()
+        return True
+
+    webview.connect("permission-request", on_permission_request)
+
+
+def install_script_dialogs(webview: WebKit2.WebView, parent_getter) -> None:
+    """Use native GTK dialogs for alert/confirm/prompt instead of WebKit's defaults."""
+
+    def on_script_dialog(_view, dialog, *_args) -> bool:
+        parent = parent_getter()
+        kind = dialog.get_dialog_type()
+        message = dialog.get_message() or ""
+
+        if kind == WebKit2.ScriptDialogType.ALERT:
+            box = Gtk.MessageDialog(
+                transient_for=parent,
+                modal=True,
+                message_type=Gtk.MessageType.INFO,
+                buttons=Gtk.ButtonsType.OK,
+                text="DeepSeek Harness",
+            )
+            box.format_secondary_text(message)
+            box.run()
+            box.destroy()
+            return True
+
+        if kind in {
+            WebKit2.ScriptDialogType.CONFIRM,
+            WebKit2.ScriptDialogType.BEFORE_UNLOAD_CONFIRM,
+        }:
+            box = Gtk.MessageDialog(
+                transient_for=parent,
+                modal=True,
+                message_type=Gtk.MessageType.QUESTION,
+                buttons=Gtk.ButtonsType.YES_NO,
+                text="DeepSeek Harness",
+            )
+            box.format_secondary_text(message)
+            response = box.run()
+            box.destroy()
+            dialog.confirm_set_confirmed(response == Gtk.ResponseType.YES)
+            return True
+
+        if kind == WebKit2.ScriptDialogType.PROMPT:
+            box = Gtk.MessageDialog(
+                transient_for=parent,
+                modal=True,
+                message_type=Gtk.MessageType.QUESTION,
+                buttons=Gtk.ButtonsType.OK_CANCEL,
+                text="DeepSeek Harness",
+            )
+            box.format_secondary_text(message)
+            entry = Gtk.Entry()
+            entry.set_text(dialog.prompt_get_default_text() or "")
+            entry.set_activates_default(True)
+            box.get_content_area().pack_start(entry, False, False, 0)
+            box.set_default_response(Gtk.ResponseType.OK)
+            box.show_all()
+            response = box.run()
+            value = entry.get_text()
+            box.destroy()
+            if response == Gtk.ResponseType.OK:
+                dialog.confirm_set_confirmed(True)
+                dialog.prompt_set_text(value)
+            else:
+                dialog.confirm_set_confirmed(False)
+            return True
+
+        return False
+
+    webview.connect("script-dialog", on_script_dialog)
+
+
+def _sanitize_filename(name: str | None) -> str:
+    candidate = Path(name or "").name.strip()
+    if candidate in {"", ".", ".."}:
+        return "download"
+    return candidate
+
+
+def install_file_dialogs(
+    webview: WebKit2.WebView, parent_getter, *, debug: bool = False
+) -> None:
+    """Native attach-file dialog for the WebView."""
+
+    # GtkNativeDialog does not take a reference to itself while it is visible.
+    # The pending request and the dialog must stay alive until the response
+    # arrives, otherwise Python frees the dialog before it has been shown.
+    active_dialogs = set()
+
+    def on_file_chooser(_view, request, *_args) -> bool:
+        parent = parent_getter()
+        if debug:
+            print("dsh-desktop: file chooser requested", file=sys.stderr, flush=True)
+        chooser = Gtk.FileChooserNative.new(
+            "Attach Files",
+            parent,
+            Gtk.FileChooserAction.OPEN,
+            "_Attach",
+            "_Cancel",
+        )
+        chooser.set_select_multiple(request.get_select_multiple())
+        chooser.set_modal(True)
+        try:
+            mime_filter = request.get_mime_types_filter()
+            if mime_filter is not None:
+                chooser.add_filter(mime_filter)
+        except (AttributeError, TypeError):
+            pass
+
+        def on_response(dialog, response):
+            try:
+                if debug:
+                    accepted = response == Gtk.ResponseType.ACCEPT
+                    print(
+                        f"dsh-desktop: file chooser closed ({'accepted' if accepted else 'cancelled'})",
+                        file=sys.stderr,
+                        flush=True,
+                    )
+                if response == Gtk.ResponseType.ACCEPT:
+                    request.select_files(dialog.get_filenames())
+                else:
+                    request.cancel()
+            finally:
+                active_dialogs.discard(dialog)
+                dialog.destroy()
+
+        # The signal connection alone does not keep the GObject alive. Keep a
+        # strong reference until the response (or cancellation) removes it.
+        active_dialogs.add(chooser)
+        chooser.connect("response", on_response)
+        chooser.show()
+        return True
+
+    webview.connect("run-file-chooser", on_file_chooser)
+
+
+def install_download_handler(app: Gtk.Application, parent_getter) -> None:
+    """Save-download dialog for downloads started by any WebView in this process."""
+
+    def choose_destination(parent: Gtk.Window | None, suggested: str | None) -> str | None:
+        chooser = Gtk.FileChooserNative.new(
+            "Save File",
+            parent,
+            Gtk.FileChooserAction.SAVE,
+            "_Save",
+            "_Cancel",
+        )
+        chooser.set_do_overwrite_confirmation(True)
+        chooser.set_current_name(_sanitize_filename(suggested))
+        downloads = GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_DOWNLOAD)
+        if downloads and Path(downloads).is_dir():
+            chooser.set_current_folder(downloads)
+        response = chooser.run()
+        destination = chooser.get_filename() if response == Gtk.ResponseType.ACCEPT else None
+        chooser.destroy()
+        return destination
+
+    def on_download_started(_context, download, *_args):
+        def on_decide_destination(dl, suggested_filename, *_decide_args):
+            parent = parent_getter()
+            destination = choose_destination(parent, suggested_filename)
+            if not destination:
+                dl.cancel()
+                return True
+            try:
+                dl.set_allow_overwrite(True)
+                dl.set_destination(destination)
+            except (AttributeError, GLib.Error):
+                dl.cancel()
+            return True
+
+        def on_finished(dl, *_finished_args):
+            destination = dl.get_destination() or ""
+            _download_notification(app, "Download complete", Path(destination).name or "File saved")
+
+        def on_failed(dl, error, *_failed_args):
+            try:
+                if error.matches(WebKit2.download_error_quark(), WebKit2.DownloadError.CANCELLED_BY_USER):
+                    return
+            except (AttributeError, TypeError):
+                pass
+            _download_notification(app, "Download failed", getattr(error, "message", "Could not save the file"))
+
+        download.connect("decide-destination", on_decide_destination)
+        download.connect("finished", on_finished)
+        download.connect("failed", on_failed)
+
+    WebKit2.WebContext.get_default().connect("download-started", on_download_started)
+
+
+def install_webview_common(
+    webview: WebKit2.WebView,
+    *,
+    debug: bool,
+    zoom: float,
+    parent_getter,
+    base_url_getter,
+) -> None:
+    install_webview_settings(webview, debug=debug, zoom=zoom)
+    install_permissions(webview, base_url_getter, parent_getter)
+    install_script_dialogs(webview, parent_getter)
+    install_file_dialogs(webview, parent_getter, debug=debug)
+
+
+def install_css() -> None:
+    provider = Gtk.CssProvider()
+    try:
+        provider.load_from_path(str(STYLE_PATH))
+    except GLib.Error as exc:
+        print(f"dsh-desktop: could not load stylesheet: {exc.message}", file=sys.stderr)
+        return
+    screen = Gdk.Screen.get_default()
+    if screen is not None:
+        Gtk.StyleContext.add_provider_for_screen(
+            screen, provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
+        )
+
+
+# --------------------------------------------------------------------- popup window
+class PopupWindow(Gtk.ApplicationWindow):
+    """A narrow popup used only for local DSH windows and account sign-in handoff."""
+
+    def __init__(
+        self,
+        app: "HarnessApplication",
+        owner: "HarnessWindow",
+        *,
+        related_view: WebKit2.WebView,
+        base_url: str,
+        debug: bool,
+        zoom: float,
+    ):
+        super().__init__(application=app)
+        self.app = app
+        self.owner = owner
+        self.base_url = base_url
+        self._closing = False
+        self.set_title(APP_TITLE)
+        self.set_default_size(1100, 760)
+        self.set_transient_for(owner)
+        self.set_destroy_with_parent(True)
+        self.set_position(Gtk.WindowPosition.CENTER_ON_PARENT)
+
+        header = Gtk.HeaderBar()
+        header.set_show_close_button(True)
+        header.set_title(APP_TITLE)
+        self.set_titlebar(header)
+        self.header = header
+
+        # WebKitGTK requires views returned from ::create to share the opener's
+        # web process and network session.  This is not optional: using a plain
+        # WebView here can crash the UI process when JavaScript calls
+        # window.open().
+        self.webview = WebKit2.WebView.new_with_related_view(related_view)
+        install_webview_common(
+            self.webview,
+            debug=debug,
+            zoom=zoom,
+            parent_getter=lambda: self if not self._closing else self.owner,
+            base_url_getter=lambda: self.base_url,
+        )
+        self.webview.connect("notify::title", self._on_title)
+        self.webview.connect("decide-policy", self._on_decide_policy)
+        self.webview.connect("create", self._on_create)
+        self.webview.connect("web-process-crashed", self._on_crashed)
+        self.webview.connect("ready-to-show", self._on_ready_to_show)
+        try:
+            self.webview.connect("close", self._on_webview_close)
+        except TypeError:
+            pass
+        self.add(self.webview)
+
+        self.connect("destroy", self._on_destroy)
+        self.connect("delete-event", self._on_delete)
+        icon = _load_window_icon()
+        if icon is not None:
+            self.set_icon(icon)
+
+    # --------------------------------------------------------------- behavior
+    def _on_ready_to_show(self, *_args):
+        # WebKitGTK explicitly requires the new view not to be shown before
+        # ::ready-to-show, especially for views returned from ::create.
+        self.show_all()
+        self.present()
+
+    def _on_title(self, view, *_args):
+        title = (view.get_title() or "").strip()
+        self.header.set_title(title or APP_TITLE)
+        self.set_title(title or APP_TITLE)
+
+    def _on_decide_policy(self, _view, decision, decision_type):
+        if decision_type != WebKit2.PolicyDecisionType.NAVIGATION_ACTION:
+            return False
+        action = decision.get_navigation_action()
+        uri = action.get_request().get_uri() if action is not None else None
+        if uri and not _is_internal_uri(uri, self.base_url):
+            decision.ignore()
+            _save_uri(uri, self.owner if not self._closing else None)
+            GLib.idle_add(self._close_after_external)
+            return True
+        return False
+
+    def _on_create(self, view, navigation_action):
+        return self.owner._on_create(view, navigation_action)
+
+    def _on_webview_close(self, *_args):
+        self.destroy()
+        return True
+
+    def _on_crashed(self, _view, *_args):
+        # A crashed popup is not useful; let the user retry from the main UI.
+        GLib.idle_add(self._close_after_external)
+        return True
+
+    def _close_after_external(self):
+        if not self._closing:
+            self.destroy()
+        return False
+
+    def _on_delete(self, *_args):
+        self._closing = True
+        return False
+
+    def _on_destroy(self, *_args):
+        self._closing = True
+        self.owner._popup_destroyed(self)
+
+    def set_webview_zoom(self, zoom: float) -> None:
+        self.webview.set_zoom_level(zoom)
+
+
+# --------------------------------------------------------------------- main window
+class HarnessWindow(Gtk.ApplicationWindow):
+    def __init__(self, app: "HarnessApplication", options: Options):
+        super().__init__(application=app)
+        self.app = app
+        self.options = options
+        self._state_path = default_state_path()
+        self._state = UiState.load(self._state_path)
+        self._closing = False
+        self._cleaned = False
+        self._destroyed = False
+        self._generation = 0
+        self._host: HostManager | None = None
+        self._host_url: str | None = None
+        self._background_service = False
+        self._starting = False
+        self._zoom = self._state.zoom
+        self._popups: set[PopupWindow] = set()
+        self._monitor_id = 0
+        self._load_watchdog_id = 0
+        self._find_timeout_id = 0
+        self._last_find_text = ""
+
+        self.set_title(APP_NAME)
+        self.set_default_size(self._state.width, self._state.height)
+        self.set_size_request(820, 520)
+        icon = _load_window_icon()
+        if icon is not None:
+            self.set_icon(icon)
+
+        self._build_actions()
+        self._build_header()
+        self._build_content()
+
+        self.connect("delete-event", self._on_delete_event)
+        self.connect("destroy", self._on_destroy)
+        self.show_all()
+        self._close_find(focus=False)
+        self._show_loading("Starting the local harness…")
+
+        if self._state.maximized:
+            self.maximize()
+
+        self._monitor_id = GLib.timeout_add_seconds(HOST_MONITOR_SECONDS, self._monitor_host)
+        self._begin_host_start(self._new_host())
+
+    # ------------------------------------------------------------------ actions
+    def _add_action(self, name: str, callback) -> Gio.SimpleAction:
+        action = Gio.SimpleAction.new(name, None)
+        action.connect("activate", lambda *_args: callback())
+        self.add_action(action)
+        return action
+
+    def _build_actions(self) -> None:
+        self._back_action = self._add_action("back", self._action_back)
+        self._forward_action = self._add_action("forward", self._action_forward)
+        self._reload_action = self._add_action("reload", self._action_reload)
+        self._find_action = self._add_action("find", self._action_find)
+        self._zoom_in_action = self._add_action("zoom-in", lambda: self._set_zoom(self._zoom + 0.1))
+        self._zoom_out_action = self._add_action("zoom-out", lambda: self._set_zoom(self._zoom - 0.1))
+        self._zoom_reset_action = self._add_action("zoom-reset", lambda: self._set_zoom(1.0))
+        self._add_action("fullscreen", self._action_fullscreen)
+        self._open_browser_action = self._add_action("open-browser", self._action_open_browser)
+        self._add_action("host-details", self._show_host_details)
+        self._add_action("about", self._show_about)
+
+        zoom_menu = Gio.Menu()
+        zoom_menu.append("Zoom _In", "win.zoom-in")
+        zoom_menu.append("Zoom _Out", "win.zoom-out")
+        zoom_menu.append("_Actual Size", "win.zoom-reset")
+
+        menu = Gio.Menu()
+        menu.append("_Reload", "win.reload")
+        menu.append("_Find in Page…", "win.find")
+        menu.append_submenu("_Zoom", zoom_menu)
+        menu.append("_Full Screen", "win.fullscreen")
+        section = Gio.Menu()
+        section.append("Open Host in _Browser", "win.open-browser")
+        section.append("Host _Details…", "win.host-details")
+        menu.append_section(None, section)
+        section = Gio.Menu()
+        section.append("_About DeepSeek Harness Desktop", "win.about")
+        section.append("_Quit", "app.quit")
+        menu.append_section(None, section)
+        self._menu = menu
+
+    def _build_header(self) -> None:
+        header = Gtk.HeaderBar()
+        header.set_show_close_button(True)
+        header.set_title(APP_TITLE)
+        header.set_subtitle("Starting local host…")
+        self.header = header
+
+        self.back_button = Gtk.Button.new_from_icon_name("go-previous-symbolic", Gtk.IconSize.MENU)
+        self.back_button.set_action_name("win.back")
+        self.back_button.set_tooltip_text("Back (Alt+Left)")
+        header.pack_start(self.back_button)
+
+        self.forward_button = Gtk.Button.new_from_icon_name("go-next-symbolic", Gtk.IconSize.MENU)
+        self.forward_button.set_action_name("win.forward")
+        self.forward_button.set_tooltip_text("Forward (Alt+Right)")
+        header.pack_start(self.forward_button)
+
+        self.reload_button = Gtk.Button.new_from_icon_name("view-refresh-symbolic", Gtk.IconSize.MENU)
+        self.reload_button.set_action_name("win.reload")
+        self.reload_button.set_tooltip_text("Reload (Ctrl+R)")
+        header.pack_start(self.reload_button)
+
+        self.menu_button = Gtk.MenuButton()
+        self.menu_button.set_image(
+            Gtk.Image.new_from_icon_name("open-menu-symbolic", Gtk.IconSize.MENU)
+        )
+        self.menu_button.set_always_show_image(True)
+        self.menu_button.set_menu_model(self._menu)
+        self.menu_button.set_tooltip_text("Main menu")
+        header.pack_end(self.menu_button)
+
+        self.set_titlebar(header)
+
+    def _build_content(self) -> None:
+        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+
+        # Find bar ---------------------------------------------------------
+        self.find_revealer = Gtk.Revealer()
+        self.find_revealer.set_transition_type(Gtk.RevealerTransitionType.SLIDE_DOWN)
+        self.find_revealer.set_transition_duration(140)
+        self.find_revealer.set_reveal_child(False)
+        find_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        find_bar.set_border_width(6)
+        find_bar.get_style_context().add_class("find-bar")
+        self.search_entry = Gtk.SearchEntry()
+        self.search_entry.set_placeholder_text("Find in page")
+        self.search_entry.set_width_chars(30)
+        self.search_entry.connect("search-changed", self._on_find_changed)
+        self.search_entry.connect("activate", self._on_find_next)
+        self.search_entry.connect("next-match", self._on_find_next)
+        self.search_entry.connect("previous-match", self._on_find_previous)
+        self.search_entry.connect("stop-search", self._on_find_stop)
+        find_bar.pack_start(self.search_entry, True, True, 0)
+        self.find_count = Gtk.Label(label="")
+        self.find_count.set_width_chars(10)
+        self.find_count.set_xalign(0.5)
+        self.find_count.get_style_context().add_class("find-count")
+        find_bar.pack_start(self.find_count, False, False, 0)
+        prev_button = Gtk.Button.new_from_icon_name("go-up-symbolic", Gtk.IconSize.MENU)
+        prev_button.set_tooltip_text("Previous match (Shift+Enter)")
+        prev_button.connect("clicked", lambda *_: self._on_find_previous())
+        find_bar.pack_start(prev_button, False, False, 0)
+        next_button = Gtk.Button.new_from_icon_name("go-down-symbolic", Gtk.IconSize.MENU)
+        next_button.set_tooltip_text("Next match (Enter)")
+        next_button.connect("clicked", lambda *_: self._on_find_next())
+        find_bar.pack_start(next_button, False, False, 0)
+        close_button = Gtk.Button.new_from_icon_name("window-close-symbolic", Gtk.IconSize.MENU)
+        close_button.set_tooltip_text("Close find bar (Esc)")
+        close_button.connect("clicked", lambda *_: self._on_find_stop())
+        find_bar.pack_start(close_button, False, False, 0)
+        self.find_revealer.add(find_bar)
+        outer.pack_start(self.find_revealer, False, False, 0)
+
+        self.stack = Gtk.Stack()
+        self.stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
+        self.stack.set_transition_duration(120)
+
+        # Web view ---------------------------------------------------------
+        self.webview = WebKit2.WebView()
+        install_webview_common(
+            self.webview,
+            debug=self.options.debug,
+            zoom=self._zoom,
+            parent_getter=lambda: self,
+            base_url_getter=lambda: self._host_url,
+        )
+        self.webview.connect("load-changed", self._on_load_changed)
+        self.webview.connect("load-failed", self._on_load_failed)
+        self.webview.connect("notify::title", self._on_title_changed)
+        self.webview.connect("notify::uri", lambda *_: self._update_navigation())
+        self.webview.connect("decide-policy", self._on_decide_policy)
+        self.webview.connect("create", self._on_create)
+        self.webview.connect("web-process-crashed", self._on_web_process_crashed)
+        self.find_controller = self.webview.get_find_controller()
+        try:
+            self.find_controller.connect("found-text", self._on_find_found)
+            self.find_controller.connect("failed-to-find-text", self._on_find_failed)
+        except TypeError:
+            pass
+        self.stack.add_named(self.webview, "web")
+
+        # Loading page -----------------------------------------------------
+        loading_page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        loading_page.set_halign(Gtk.Align.CENTER)
+        loading_page.set_valign(Gtk.Align.CENTER)
+        loading_page.set_hexpand(True)
+        loading_page.set_vexpand(True)
+        loading_page.get_style_context().add_class("splash")
+        try:
+            icon = Gtk.Image.new_from_file(str(ICON_PATH))
+            icon.set_pixel_size(96)
+            loading_page.pack_start(icon, False, False, 8)
+        except GLib.Error:
+            pass
+        title = _make_label(APP_TITLE, style_class="splash-title", xalign=0.5)
+        title.set_halign(Gtk.Align.CENTER)
+        loading_page.pack_start(title, False, False, 0)
+        self.loading_label = _make_label("", style_class="splash-caption", xalign=0.5)
+        self.loading_label.set_halign(Gtk.Align.CENTER)
+        loading_page.pack_start(self.loading_label, False, False, 0)
+        self.loading_spinner = Gtk.Spinner()
+        self.loading_spinner.set_size_request(32, 32)
+        loading_page.pack_start(self.loading_spinner, False, False, 12)
+        self.stack.add_named(loading_page, "loading")
+
+        # Error page -------------------------------------------------------
+        self.error_page = self._build_error_page()
+        self.stack.add_named(self.error_page, "error")
+
+        # Start on the branded loading page, not on an empty WebView.
+        self.stack.set_visible_child_name("loading")
+        outer.pack_start(self.stack, True, True, 0)
+        self.add(outer)
+
+    def _build_error_page(self) -> Gtk.Widget:
+        scroller = Gtk.ScrolledWindow()
+        scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        scroller.get_style_context().add_class("error-page")
+        scroller.set_hexpand(True)
+        scroller.set_vexpand(True)
+
+        center = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        center.set_halign(Gtk.Align.CENTER)
+        center.set_valign(Gtk.Align.CENTER)
+        center.set_hexpand(True)
+        center.set_vexpand(True)
+
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        card.set_border_width(28)
+        card.set_size_request(680, -1)
+        card.get_style_context().add_class("error-card")
+
+        self.error_title = _make_label("", style_class="error-title", wrap=True)
+        card.pack_start(self.error_title, False, False, 0)
+        self.error_message = _make_label("", style_class="error-message", wrap=True, max_chars=70)
+        self.error_message.set_line_wrap_mode(Pango.WrapMode.WORD)
+        card.pack_start(self.error_message, False, False, 0)
+
+        self.error_details_scroller = Gtk.ScrolledWindow()
+        self.error_details_scroller.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
+        self.error_details_scroller.set_size_request(-1, 155)
+        self.error_details = Gtk.TextView()
+        self.error_details.set_editable(False)
+        self.error_details.set_cursor_visible(False)
+        self.error_details.set_monospace(True)
+        self.error_details.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
+        self.error_details.set_left_margin(10)
+        self.error_details.set_right_margin(10)
+        self.error_details.set_top_margin(8)
+        self.error_details.set_bottom_margin(8)
+        self.error_details.get_style_context().add_class("diagnostics")
+        self.error_details_scroller.add(self.error_details)
+        card.pack_start(self.error_details_scroller, False, False, 0)
+
+        buttons = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        buttons.set_halign(Gtk.Align.END)
+        self.error_browser_button = _button_label("Open Host in Browser")
+        self.error_browser_button.connect("clicked", lambda *_: self._action_open_browser())
+        buttons.pack_start(self.error_browser_button, False, False, 0)
+        copy_button = _button_label("Copy Details")
+        copy_button.connect("clicked", lambda *_: self._copy_error_details())
+        buttons.pack_start(copy_button, False, False, 0)
+        retry_button = _button_label("Try Again", "suggested-action")
+        retry_button.connect("clicked", lambda *_: self._action_retry())
+        buttons.pack_start(retry_button, False, False, 0)
+        card.pack_start(buttons, False, False, 4)
+
+        center.pack_start(card, False, False, 24)
+        scroller.add(center)
+        return scroller
+
+    # -------------------------------------------------------------- host start
+    def _new_host(self) -> HostManager:
+        self._background_service = False
+        if self.options.url is None and not self.options.no_background:
+            try:
+                background = active_service()
+            except Exception:
+                background = None
+            if (
+                background is not None
+                and background.profile == self.options.profile
+                and background.dsh_home == str(effective_dsh_home())
+            ):
+                self._background_service = True
+                return HostManager(
+                    HostSpec(
+                        url=background.url,
+                        profile=self.options.profile,
+                        port=self.options.port,
+                        dsh=self.options.dsh,
+                        cwd=self.options.cwd,
+                        startup_timeout=self.options.startup_timeout,
+                    )
+                )
+        return HostManager(
+            HostSpec(
+                url=self.options.url,
+                profile=self.options.profile,
+                port=self.options.port,
+                dsh=self.options.dsh,
+                cwd=self.options.cwd,
+                startup_timeout=self.options.startup_timeout,
+            )
+        )
+
+    def _begin_host_start(self, manager: HostManager) -> None:
+        if self._host is not None and self._host is not manager and self._host.is_running():
+            self._host.stop()
+        self._generation += 1
+        generation = self._generation
+        self._host = manager
+        self._host_url = None
+        self._starting = True
+        self._update_actions()
+        self._show_loading(
+            "Connecting to the host…" if not manager.managed else "Starting the local harness…"
+        )
+        if self._background_service:
+            subtitle = "Connecting to background host"
+        elif manager.managed:
+            subtitle = "Starting local host"
+        else:
+            subtitle = "Attached host"
+        self.header.set_subtitle(subtitle)
+        thread = threading.Thread(
+            target=self._start_host_worker,
+            args=(manager, generation),
+            name="dsh-host-start",
+            daemon=True,
+        )
+        thread.start()
+
+    def _start_host_worker(self, manager: HostManager, generation: int) -> None:
+        try:
+            url = manager.start()
+        except Exception as exc:  # HostManager reports expected failures as HostError.
+            GLib.idle_add(self._host_started, generation, manager, None, str(exc))
+            return
+        GLib.idle_add(self._host_started, generation, manager, url, None)
+
+    def _host_started(
+        self,
+        generation: int,
+        manager: HostManager,
+        url: str | None,
+        error: str | None,
+    ):
+        if self._closing or generation != self._generation:
+            return False
+        self._starting = False
+        if error or not url:
+            message = error or "The host did not report a Web address."
+            if self.options.debug:
+                print(f"dsh-desktop: host start failed: {message}", file=sys.stderr)
+                if manager.logs:
+                    print(manager.logs, file=sys.stderr)
+            self._show_error(
+                "The harness host didn't start",
+                message,
+                self._diagnostics(manager),
+                subtitle="Host unavailable",
+            )
+            self._update_actions()
+            return False
+
+        self._host_url = url
+        if self.options.debug:
+            print(f"dsh-desktop: host ready at {redact_url(url)}", file=sys.stderr)
+        self.header.set_subtitle(self._host_subtitle())
+        self._show_loading("Opening the interface…")
+        self._update_actions()
+        self._arm_load_watchdog()
+        self.webview.load_uri(url)
+        return False
+
+    # ------------------------------------------------------------- host events
+    def _monitor_host(self):
+        if self._closing:
+            return False
+        if self._background_service and not self._starting:
+            try:
+                background = active_service()
+            except Exception:
+                background = None
+            if background is not None:
+                if self._host_url and background.url != self._host_url:
+                    self._begin_host_start(self._new_host())
+                return True
+            if self._host_url and self.stack.get_visible_child_name() != "error":
+                self._show_error(
+                    "The background host stopped",
+                    "The dsh-desktop-host user service is not running. Start it with "
+                    "`systemctl --user start dsh-desktop-host.service`, then press "
+                    "Try Again.",
+                    self._diagnostics(),
+                    subtitle="Background host stopped",
+                )
+                self._update_actions()
+            return True
+        if (
+            self._host is not None
+            and self._host.managed
+            and self._host_url is not None
+            and not self._starting
+            and not self._host.is_running()
+            and self.stack.get_visible_child_name() != "error"
+        ):
+            self._show_error(
+                "The harness host stopped",
+                "The local DeepSeek Harness process exited unexpectedly. Try starting it again.",
+                self._diagnostics(),
+                subtitle="Host stopped",
+            )
+            self._update_actions()
+        return True
+
+    def _action_retry(self) -> None:
+        if self._closing:
+            return
+        if self._background_service:
+            try:
+                background = active_service()
+            except Exception:
+                background = None
+            if background is None:
+                self._show_error(
+                    "The background host isn't running",
+                    "Start the background host with `systemctl --user start "
+                    "dsh-desktop-host.service`, then press Try Again.",
+                    self._diagnostics(),
+                    subtitle="Background host stopped",
+                )
+            else:
+                self._begin_host_start(self._new_host())
+            return
+        if self._host is not None and self._host.managed and not self._host.is_running():
+            self._begin_host_start(self._new_host())
+            return
+        if self._host_url:
+            self._show_loading("Reloading the interface…")
+            self._arm_load_watchdog()
+            self.webview.reload()
+        else:
+            self._begin_host_start(self._new_host())
+
+    # --------------------------------------------------------------- page events
+    def _on_load_changed(self, _view, event) -> None:
+        self._update_navigation()
+        if event == WebKit2.LoadEvent.FINISHED:
+            self._disarm_load_watchdog()
+            if self._closing:
+                return
+            self._show_web()
+
+    def _on_load_failed(self, _view, _event, uri, error, *_args):
+        try:
+            if error.matches(WebKit2.network_error_quark(), WebKit2.NetworkError.CANCELLED):
+                return False
+        except (AttributeError, TypeError):
+            pass
+        if self._closing:
+            return True
+        self._disarm_load_watchdog()
+        self._show_error(
+            "Couldn't open the harness interface",
+            f"{redact_url(uri or 'The page')} could not be loaded.\n\n{getattr(error, 'message', str(error))}",
+            self._diagnostics(),
+            subtitle="Connection issue",
+        )
+        return True
+
+    def _on_title_changed(self, view, *_args) -> None:
+        title = (view.get_title() or "").strip()
+        if not title:
+            self.set_title(APP_NAME)
+        elif APP_TITLE.casefold() in title.casefold():
+            self.set_title(title)
+        else:
+            self.set_title(f"{title} — {APP_TITLE}")
+
+    def _on_web_process_crashed(self, _view, *_args):
+        if self._closing:
+            return True
+        self._disarm_load_watchdog()
+        self._show_error(
+            "The Web process stopped",
+            "The page renderer exited unexpectedly. Try loading the interface again.",
+            self._diagnostics(),
+            subtitle="Web process stopped",
+        )
+        return True
+
+    def _on_decide_policy(self, _view, decision, decision_type):
+        if decision_type != WebKit2.PolicyDecisionType.NAVIGATION_ACTION:
+            return False
+        action = decision.get_navigation_action()
+        uri = action.get_request().get_uri() if action is not None else None
+        if uri and not _is_internal_uri(uri, self._host_url):
+            decision.ignore()
+            _save_uri(uri, self)
+            return True
+        return False
+
+    def _on_create(self, _view, navigation_action):
+        """Handle window.open(): local DSH windows stay here, external links leave."""
+
+        uri = navigation_action.get_request().get_uri()
+        if uri and not _is_internal_uri(uri, self._host_url):
+            _save_uri(uri, self)
+            return None
+        popup = self._open_popup(_view)
+        return popup.webview
+
+    def _open_popup(self, related_view: WebKit2.WebView) -> PopupWindow:
+        popup = PopupWindow(
+            self.app,
+            self,
+            related_view=related_view,
+            base_url=self._host_url or "",
+            debug=self.options.debug,
+            zoom=self._zoom,
+        )
+        self._popups.add(popup)
+        return popup
+
+    def _popup_destroyed(self, popup: PopupWindow) -> None:
+        self._popups.discard(popup)
+
+    def _close_popups(self) -> None:
+        for popup in list(self._popups):
+            try:
+                popup.destroy()
+            except Exception:
+                pass
+        self._popups.clear()
+
+    # --------------------------------------------------------------- view helpers
+    def _show_loading(self, message: str) -> None:
+        self._disarm_load_watchdog()
+        self._close_find(focus=False)
+        self.loading_label.set_text(message)
+        self.loading_spinner.start()
+        self.loading_spinner.show()
+        self.stack.set_visible_child_name("loading")
+        self._update_actions()
+
+    def _show_web(self) -> None:
+        self.loading_spinner.stop()
+        self.stack.set_visible_child_name("web")
+        if self._host is not None:
+            self.header.set_subtitle(self._host_subtitle())
+        self._update_actions()
+        self.webview.grab_focus()
+
+    def _show_error(
+        self,
+        title: str,
+        message: str,
+        details: str | None = None,
+        *,
+        subtitle: str = "Host unavailable",
+    ) -> None:
+        self.loading_spinner.stop()
+        self._close_find(focus=False)
+        self.error_title.set_text(title)
+        self.error_message.set_text(message)
+        self.header.set_subtitle(subtitle)
+        if details:
+            self.error_details.get_buffer().set_text(details)
+            # The scroller has no-show-all set so the initial show_all() does
+            # not expose an empty diagnostics box.  Show the whole subtree.
+            self.error_details_scroller.show_all()
+        else:
+            self.error_details_scroller.hide()
+        if self._host_url or (self._host is not None and self._host.url):
+            self.error_browser_button.show()
+        else:
+            self.error_browser_button.hide()
+        self.stack.set_visible_child_name("error")
+        self._update_actions()
+
+    def _diagnostics(self, manager: HostManager | None = None) -> str:
+        current = manager if manager is not None else self._host
+        if current is None:
+            return "No host has been created."
+        if self._background_service and not current.managed:
+            mode = "background host (systemd user service)"
+        else:
+            mode = "managed local host" if current.managed else "attached host"
+        lines = [f"Mode: {mode}"]
+        if current.managed:
+            lines.extend(
+                [
+                    f"Profile: {self.options.profile}",
+                    f"Executable: {current.dsh_path or self.options.dsh or 'not resolved'}",
+                    f"Working directory: {self.options.cwd}",
+                ]
+            )
+            command = current.command
+            if command:
+                lines.append("Command: " + " ".join(command))
+        url = self._host_url or current.url
+        if url:
+            lines.append("Host URL: " + redact_url(url))
+        if self._background_service and not current.managed:
+            try:
+                background_running = active_service() is not None
+            except Exception:
+                background_running = False
+            lines.append("Background host active: " + ("yes" if background_running else "no"))
+        else:
+            lines.append("Host running: " + ("yes" if current.is_running() else "no"))
+        logs = current.logs.splitlines()
+        if logs:
+            lines.append("")
+            lines.append("Recent host output:")
+            lines.extend(logs[-60:])
+        return "\n".join(lines)
+
+    def _host_subtitle(self) -> str:
+        if self._background_service:
+            return "Background host"
+        if self._host is not None and not self._host.managed:
+            return "Attached host"
+        return "Managed local host"
+
+    def _copy_error_details(self) -> None:
+        buffer = self.error_details.get_buffer()
+        start, end = buffer.get_bounds()
+        text = (
+            f"{self.error_title.get_text()}\n\n"
+            f"{self.error_message.get_text()}\n\n"
+            f"{buffer.get_text(start, end, True)}"
+        )
+        clipboard = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
+        clipboard.set_text(text, -1)
+        clipboard.store()
+
+    # -------------------------------------------------------------------- navigation
+    def _update_navigation(self) -> None:
+        web = self.stack.get_visible_child_name() == "web"
+        can_back = bool(web and self.webview.can_go_back())
+        can_forward = bool(web and self.webview.can_go_forward())
+        self._back_action.set_enabled(can_back)
+        self._forward_action.set_enabled(can_forward)
+        if hasattr(self, "_find_action"):
+            self._find_action.set_enabled(web)
+
+    def _update_actions(self) -> None:
+        web = self.stack.get_visible_child_name() == "web"
+        if hasattr(self, "_back_action"):
+            self._back_action.set_enabled(bool(web and self.webview.can_go_back()))
+            self._forward_action.set_enabled(bool(web and self.webview.can_go_forward()))
+            self._find_action.set_enabled(web)
+            self._open_browser_action.set_enabled(self._host_url is not None)
+            self._zoom_in_action.set_enabled(web or self._host_url is not None)
+            self._zoom_out_action.set_enabled(web or self._host_url is not None)
+            self._zoom_reset_action.set_enabled(web or self._host_url is not None)
+
+    def _action_back(self) -> None:
+        if self.webview.can_go_back():
+            self.webview.go_back()
+
+    def _action_forward(self) -> None:
+        if self.webview.can_go_forward():
+            self.webview.go_forward()
+
+    def _action_reload(self) -> None:
+        if self._host_url and self.stack.get_visible_child_name() == "web":
+            self._show_loading("Reloading the interface…")
+            self._arm_load_watchdog()
+            self.webview.reload()
+        elif self.stack.get_visible_child_name() == "error":
+            self._action_retry()
+
+    def _action_find(self) -> None:
+        if self.stack.get_visible_child_name() != "web":
+            return
+        self.find_revealer.set_reveal_child(True)
+        self.search_entry.grab_focus()
+        text = self.search_entry.get_text()
+        self.search_entry.select_region(0, len(text))
+        if text:
+            self._find_now()
+
+    def _action_fullscreen(self) -> None:
+        window = self.get_window()
+        if window is not None and window.get_state() & Gdk.WindowState.FULLSCREEN:
+            self.unfullscreen()
+        else:
+            self.fullscreen()
+
+    def _action_open_browser(self) -> None:
+        if self._host_url:
+            _save_uri(self._host_url, self)
+        else:
+            _alert(self, "Host is not available", "The DeepSeek Harness host has not published a Web address yet.")
+
+    # ------------------------------------------------------------------ zoom
+    def _set_zoom(self, zoom: float) -> None:
+        zoom = max(0.5, min(2.0, round(zoom, 2)))
+        self._zoom = zoom
+        self.webview.set_zoom_level(zoom)
+        for popup in list(self._popups):
+            popup.set_webview_zoom(zoom)
+
+    # ------------------------------------------------------------------ find
+    def _arm_find_timer(self) -> None:
+        if self._find_timeout_id:
+            GLib.source_remove(self._find_timeout_id)
+        self._find_timeout_id = GLib.timeout_add(160, self._find_after_delay)
+
+    def _find_after_delay(self):
+        self._find_timeout_id = 0
+        self._find_now()
+        return False
+
+    def _find_now(self) -> None:
+        if self.stack.get_visible_child_name() != "web":
+            return
+        text = self.search_entry.get_text()
+        self.find_count.set_text("")
+        if not text:
+            self._last_find_text = ""
+            try:
+                self.find_controller.search("", WebKit2.FindOptions.NONE, 0)
+            except (TypeError, AttributeError):
+                pass
+            return
+        self._last_find_text = text
+        self.find_controller.search(
+            text,
+            WebKit2.FindOptions.CASE_INSENSITIVE | WebKit2.FindOptions.WRAP_AROUND,
+            1000,
+        )
+
+    def _on_find_changed(self, _entry) -> None:
+        if not self.find_revealer.get_reveal_child():
+            return
+        if self._find_timeout_id:
+            GLib.source_remove(self._find_timeout_id)
+            self._find_timeout_id = 0
+        self._arm_find_timer()
+
+    def _on_find_next(self, *_args) -> None:
+        if self._find_timeout_id:
+            GLib.source_remove(self._find_timeout_id)
+            self._find_timeout_id = 0
+        text = self.search_entry.get_text()
+        if not text:
+            return
+        if text != self._last_find_text:
+            self._find_now()
+        else:
+            self.find_controller.search_next()
+
+    def _on_find_previous(self, *_args) -> None:
+        if self._find_timeout_id:
+            GLib.source_remove(self._find_timeout_id)
+            self._find_timeout_id = 0
+        text = self.search_entry.get_text()
+        if not text:
+            return
+        if text != self._last_find_text:
+            self._find_now()
+        else:
+            self.find_controller.search_previous()
+
+    def _on_find_found(self, _controller, count, *_args) -> None:
+        self.find_count.set_text("1 match" if count == 1 else f"{count} matches")
+
+    def _on_find_failed(self, *_args) -> None:
+        self.find_count.set_text("No matches")
+
+    def _on_find_stop(self, *_args) -> None:
+        self._close_find(focus=True)
+
+    def _close_find(self, *, focus: bool) -> None:
+        if self._find_timeout_id:
+            GLib.source_remove(self._find_timeout_id)
+            self._find_timeout_id = 0
+        self.find_revealer.set_reveal_child(False)
+        self.search_entry.set_text("")
+        self.find_count.set_text("")
+        try:
+            self.find_controller.search("", WebKit2.FindOptions.NONE, 0)
+        except (TypeError, AttributeError):
+            pass
+        if focus and self.stack.get_visible_child_name() == "web":
+            self.webview.grab_focus()
+
+    # ------------------------------------------------------------------- dialogs
+    def _show_host_details(self) -> None:
+        dialog = Gtk.Dialog(title="Host Details", transient_for=self, modal=True)
+        dialog.add_button("_Close", Gtk.ResponseType.CLOSE)
+        dialog.set_default_size(760, 560)
+        area = dialog.get_content_area()
+        area.set_spacing(10)
+        area.set_border_width(16)
+
+        summary = _make_label(
+            "The DeepSeek Harness Web UI runs in this window.  The host process "
+            "below owns the sessions, agents, plugins and credentials; this shell "
+            "only renders the UI.",
+            style_class="dim-label",
+            wrap=True,
+            max_chars=92,
+        )
+        area.pack_start(summary, False, False, 0)
+        text = Gtk.TextView()
+        text.set_editable(False)
+        text.set_cursor_visible(False)
+        text.set_monospace(True)
+        text.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
+        text.set_left_margin(10)
+        text.set_right_margin(10)
+        text.set_top_margin(8)
+        text.set_bottom_margin(8)
+        text.get_style_context().add_class("diagnostics")
+        text.get_buffer().set_text(self._diagnostics())
+        scroller = Gtk.ScrolledWindow()
+        scroller.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
+        scroller.set_hexpand(True)
+        scroller.set_vexpand(True)
+        scroller.add(text)
+        area.pack_start(scroller, True, True, 0)
+
+        dialog.show_all()
+        dialog.run()
+        dialog.destroy()
+
+    def _show_about(self) -> None:
+        about = Gtk.AboutDialog(transient_for=self, modal=True)
+        about.set_program_name(APP_NAME)
+        about.set_version(__version__)
+        about.set_comments(
+            "A native Linux desktop shell for DeepSeek Harness. It runs the real "
+            "DSH Web UI in a WebKitGTK window instead of a browser tab."
+        )
+        about.set_license_type(Gtk.License.MIT_X11)
+        about.set_authors(["DeepSeek Harness Desktop contributors"])
+        about.set_copyright("Uses the DeepSeek Harness UI under its MIT license.")
+        logo = _load_window_icon()
+        if logo is not None:
+            about.set_logo(logo)
+        about.run()
+        about.destroy()
+
+    # ------------------------------------------------------------------ lifecycle
+    def _arm_load_watchdog(self) -> None:
+        self._disarm_load_watchdog()
+        self._load_watchdog_id = GLib.timeout_add_seconds(
+            LOAD_TIMEOUT_SECONDS, self._on_load_watchdog
+        )
+
+    def _disarm_load_watchdog(self) -> None:
+        if self._load_watchdog_id:
+            GLib.source_remove(self._load_watchdog_id)
+            self._load_watchdog_id = 0
+
+    def _on_load_watchdog(self):
+        self._load_watchdog_id = 0
+        if self._closing:
+            return False
+        if self.stack.get_visible_child_name() != "loading":
+            return False
+        if not self._host_url:
+            return False
+        self._show_error(
+            "The interface is taking too long",
+            f"The host answered, but the Web UI did not finish loading within "
+            f"{LOAD_TIMEOUT_SECONDS} seconds.",
+            self._diagnostics(),
+            subtitle="Interface timeout",
+        )
+        self._update_actions()
+        return False
+
+    def _save_state(self) -> None:
+        width, height = self._state.width, self._state.height
+        maximized = self._state.maximized
+        if not self._destroyed:
+            maximized = self.is_maximized()
+            gdk_window = self.get_window()
+            fullscreen = bool(
+                gdk_window is not None
+                and gdk_window.get_state() & Gdk.WindowState.FULLSCREEN
+            )
+            if not maximized and not fullscreen:
+                current_width, current_height = self.get_size()
+                if current_width > 0 and current_height > 0:
+                    width, height = current_width, current_height
+        try:
+            UiState(
+                width=width,
+                height=height,
+                maximized=maximized,
+                zoom=self._zoom,
+            ).save(self._state_path)
+        except OSError:
+            pass
+
+    def _on_delete_event(self, *_args):
+        self._closing = True
+        self._save_state()
+        self._close_popups()
+        return False
+
+    def _on_destroy(self, *_args):
+        self._closing = True
+        self._destroyed = True
+        self._close_popups()
+
+    def cleanup(self) -> None:
+        if self._cleaned:
+            return
+        self._cleaned = True
+        self._closing = True
+        try:
+            self._save_state()
+        finally:
+            if self._monitor_id:
+                GLib.source_remove(self._monitor_id)
+                self._monitor_id = 0
+            self._disarm_load_watchdog()
+            if self._find_timeout_id:
+                GLib.source_remove(self._find_timeout_id)
+                self._find_timeout_id = 0
+            self._close_popups()
+            if self._host is not None:
+                self._host.stop()
+                if self.options.debug:
+                    print("dsh-desktop: host stopped", file=sys.stderr)
+
+
+# ------------------------------------------------------------------ application
+class HarnessApplication(Gtk.Application):
+    def __init__(self, options: Options):
+        super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.DEFAULT_FLAGS)
+        self.options = options
+        self.window: HarnessWindow | None = None
+        self._window_destroyed = False
+        self._signal_sources: list[int] = []
+
+    # --------------------------------------------------------------- lifecycle
+    def do_startup(self) -> None:
+        Gtk.Application.do_startup(self)
+        install_css()
+        install_download_handler(self, lambda: self.window)
+        try:
+            Gtk.Window.set_default_icon_from_file(str(ICON_PATH))
+        except GLib.Error:
+            pass
+
+        for action, accels in {
+            "win.back": ["<Alt>Left"],
+            "win.forward": ["<Alt>Right"],
+            "win.reload": ["<Primary>r", "F5"],
+            "win.find": ["<Primary>f"],
+            "win.zoom-in": ["<Primary>plus", "<Primary>equal"],
+            "win.zoom-out": ["<Primary>minus"],
+            "win.zoom-reset": ["<Primary>0"],
+            "win.fullscreen": ["F11"],
+            "app.quit": ["<Primary>q"],
+        }.items():
+            self.set_accels_for_action(action, accels)
+
+        quit_action = Gio.SimpleAction.new("quit", None)
+        quit_action.connect("activate", lambda *_args: self.quit())
+        self.add_action(quit_action)
+
+        for signum in (2, 15):  # SIGINT, SIGTERM
+            try:
+                source_id = GLib.unix_signal_add(GLib.PRIORITY_HIGH, signum, self._on_unix_signal)
+                if source_id:
+                    self._signal_sources.append(source_id)
+            except (AttributeError, TypeError):
+                pass
+
+    def _on_unix_signal(self) -> bool:
+        self.quit()
+        return True
+
+    def do_activate(self) -> None:
+        if self.window is None or self._window_destroyed:
+            self._window_destroyed = False
+            self.window = HarnessWindow(self, self.options)
+            self.window.connect("destroy", self._on_window_destroyed)
+        self.window.present()
+
+    def _on_window_destroyed(self, *_args) -> None:
+        self._window_destroyed = True
+
+    def do_shutdown(self) -> None:
+        try:
+            for source_id in self._signal_sources:
+                try:
+                    GLib.source_remove(source_id)
+                except Exception:
+                    pass
+            self._signal_sources.clear()
+            if self.window is not None:
+                self.window.cleanup()
+                self.window = None
+        finally:
+            Gtk.Application.do_shutdown(self)
+
+
+def run(options: Options) -> int:
+    app = HarnessApplication(options)
+    return int(app.run([sys.argv[0]]) or 0)

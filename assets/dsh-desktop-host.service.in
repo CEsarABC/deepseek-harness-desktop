@@ -1,0 +1,18 @@
+[Unit]
+# Optional long-running DSH Host for DeepSeek Harness Desktop.
+# It owns the DSH process; the desktop window can close without stopping it.
+Description=DeepSeek Harness background host (dsh-desktop)
+
+[Service]
+Type=simple
+Environment=XDG_RUNTIME_DIR=%t
+Environment=PYTHONUNBUFFERED=1
+WorkingDirectory=%h
+ExecStart="@EXEC@" --port 3088 --profile web --cwd %h
+Restart=on-failure
+RestartSec=5
+KillMode=mixed
+TimeoutStopSec=25
+
+[Install]
+WantedBy=default.target

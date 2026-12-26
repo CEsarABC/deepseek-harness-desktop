@@ -1,0 +1,53 @@
+.splash {
+    background-color: @theme_bg_color;
+}
+
+.splash-title {
+    font-size: 22pt;
+    font-weight: 500;
+}
+
+.splash-caption {
+    color: alpha(@theme_fg_color, 0.65);
+    font-size: 11pt;
+}
+
+.error-page {
+    background-color: @theme_bg_color;
+}
+
+.error-card {
+    background-color: @theme_base_color;
+    border: 1px solid alpha(@theme_fg_color, 0.14);
+    border-radius: 14px;
+}
+
+.error-title {
+    font-size: 17pt;
+    font-weight: 600;
+}
+
+.error-message {
+    font-size: 11pt;
+}
+
+.diagnostics {
+    background-color: alpha(@theme_fg_color, 0.045);
+    border-radius: 8px;
+    font-family: monospace;
+    font-size: 9pt;
+}
+
+.find-bar {
+    background-color: @theme_bg_color;
+    border-bottom: 1px solid alpha(@theme_fg_color, 0.12);
+}
+
+.find-count {
+    color: alpha(@theme_fg_color, 0.65);
+    font-size: 9.5pt;
+}
+
+.dim-label {
+    color: alpha(@theme_fg_color, 0.65);
+}

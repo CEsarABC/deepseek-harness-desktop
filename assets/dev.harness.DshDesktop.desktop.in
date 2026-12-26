@@ -1,0 +1,18 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=DeepSeek Harness Desktop
+Name[fr]=Bureau DeepSeek Harness
+GenericName=DeepSeek Harness
+Comment=Run the DeepSeek Harness Web UI in a native window
+Comment[fr]=Afficher l’interface DeepSeek Harness dans une fenêtre native
+Exec="@EXEC@"
+TryExec=@EXEC@
+Path=@HOME@
+Icon=dsh-desktop
+Terminal=false
+Categories=Development;
+Keywords=DeepSeek;Harness;AI;Agent;Chat;
+StartupNotify=true
+StartupWMClass=dsh-desktop
+X-GNOME-UsesNotifications=true

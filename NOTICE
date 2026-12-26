@@ -1,0 +1,13 @@
+DeepSeek Harness Desktop
+========================
+
+This is an unofficial desktop shell for DeepSeek Harness (DSH). It is not
+published or endorsed by DeepSeek.
+
+The application icon includes the fish mark from the DeepSeek Harness Web UI
+(`@deepseek-ai/dsh-client-ui-primitives`, `FishLogo.tsx`). That project is
+copyright (c) 2026 DeepSeek and is distributed under the MIT License. The
+DeepSeek name and logo are trademarks of their owner.
+
+The shell runs the real DSH Web UI; the UI and the DSH Host remain under
+their own MIT license and are not bundled into this project's source tree.

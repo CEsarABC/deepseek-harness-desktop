@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Launch DeepSeek Harness Desktop from a source checkout or an installed tree.
+set -euo pipefail
+
+SCRIPT="$(readlink -f "${BASH_SOURCE[0]}")"
+ROOT="$(cd "$(dirname "$SCRIPT")/.." && pwd)"
+
+if ! command -v "${DSH_DESKTOP_PYTHON:-python3}" >/dev/null 2>&1; then
+    echo "dsh-desktop: Python 3 was not found. Install python3 and try again." >&2
+    exit 1
+fi
+
+export PYTHONPATH="$ROOT/src${PYTHONPATH:+:$PYTHONPATH}"
+exec "${DSH_DESKTOP_PYTHON:-python3}" -m dsh_desktop "$@"

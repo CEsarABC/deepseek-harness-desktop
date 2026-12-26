@@ -1,0 +1,12 @@
+"""Filesystem locations used by the desktop client."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+PACKAGE_DIR = Path(__file__).resolve().parent
+PROJECT_ROOT = PACKAGE_DIR.parents[1]
+ASSETS_DIR = Path(os.environ.get("DSH_DESKTOP_ASSETS", PROJECT_ROOT / "assets"))
+ICON_PATH = ASSETS_DIR / "icon.svg"
+STYLE_PATH = ASSETS_DIR / "style.css"

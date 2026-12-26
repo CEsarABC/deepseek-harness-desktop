@@ -1,0 +1,59 @@
+"""Small persisted UI preferences (window size, maximized state and zoom)."""
+
+from __future__ import annotations
+
+import json
+import os
+from dataclasses import asdict, dataclass
+from pathlib import Path
+
+
+def default_state_path() -> Path:
+    base = Path(os.environ.get("XDG_CONFIG_HOME") or "~/.config").expanduser()
+    return base / "dsh-desktop" / "state.json"
+
+
+@dataclass
+class UiState:
+    width: int = 1440
+    height: int = 900
+    maximized: bool = False
+    zoom: float = 1.0
+
+    def normalized(self) -> "UiState":
+        """Clamp values loaded from an older or hand-edited state file."""
+
+        return UiState(
+            width=max(820, min(int(self.width), 7680)),
+            height=max(520, min(int(self.height), 4320)),
+            maximized=bool(self.maximized),
+            zoom=max(0.5, min(float(self.zoom), 2.0)),
+        )
+
+    @classmethod
+    def load(cls, path: Path) -> "UiState":
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (FileNotFoundError, OSError, ValueError, TypeError):
+            return cls()
+        if not isinstance(data, dict):
+            return cls()
+        try:
+            return cls(
+                width=data.get("width", 1440),
+                height=data.get("height", 900),
+                maximized=data.get("maximized", False),
+                zoom=data.get("zoom", 1.0),
+            ).normalized()
+        except (TypeError, ValueError):
+            return cls()
+
+    def save(self, path: Path) -> None:
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        temporary = path.with_name(path.name + ".tmp")
+        temporary.write_text(json.dumps(asdict(self), indent=2) + "\n", encoding="utf-8")
+        try:
+            os.chmod(temporary, 0o600)
+        except OSError:
+            pass
+        os.replace(temporary, path)
