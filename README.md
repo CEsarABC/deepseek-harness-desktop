@@ -435,6 +435,12 @@ closing the desktop window before it shuts it down.
 Nothing in the `tools/` tests opens a browser tab: the URIs that would be
 handed to the desktop are stubbed in the UI smoke test.
 
+## Roadmap
+
+Planned work for v0.3 and v0.4 is in [docs/roadmap.md](docs/roadmap.md): setup
+and always-on improvements, then notifications, a tray indicator, and a curated
+plugin index.
+
 ## Credits and license
 
 The shell and tests are MIT-licensed; see [LICENSE](LICENSE). The application
