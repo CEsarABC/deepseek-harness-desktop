@@ -20,9 +20,9 @@ gi.require_version("WebKit2", "4.1")
 
 from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk, Pango, WebKit2  # noqa: E402
 
-from . import __version__  # noqa: E402
+from . import __version__, doctor, service_manage  # noqa: E402
 from .cli import Options  # noqa: E402
-from .host import HostManager, HostSpec, redact_url  # noqa: E402
+from .host import HostManager, HostSpec, redact_text, redact_url  # noqa: E402
 from .paths import ICON_PATH, STYLE_PATH  # noqa: E402
 from .service_state import active_service, effective_dsh_home  # noqa: E402
 from .state import UiState, default_state_path  # noqa: E402
@@ -551,6 +551,255 @@ class PopupWindow(Gtk.ApplicationWindow):
         self.webview.set_zoom_level(zoom)
 
 
+# ------------------------------------------------------------ background host
+class BackgroundHostDialog(Gtk.Dialog):
+    """Native status and controls for the optional systemd background host."""
+
+    def __init__(self, window: "HarnessWindow"):
+        super().__init__(title="Background Host", transient_for=window, modal=False)
+        self._window = window
+        self.closed = False
+        self._busy = False
+        self._status: service_manage.ServiceStatus | None = None
+        self._generation = 0
+        self.set_default_size(660, -1)
+        self.add_button("_Close", Gtk.ResponseType.CLOSE)
+
+        area = self.get_content_area()
+        area.set_spacing(12)
+        area.set_border_width(18)
+
+        intro = _make_label(
+            "The background host keeps DSH available after this window closes. It runs "
+            "as a user systemd service and starts at login when enabled. Enabling it "
+            "stops the host that this window started and switches the window to the "
+            "background host once it is ready.",
+            wrap=True,
+            max_chars=88,
+        )
+        area.pack_start(intro, False, False, 0)
+
+        self.status_label = _make_label(
+            "Checking background host…",
+            style_class="error-title",
+            wrap=True,
+            max_chars=74,
+        )
+        area.pack_start(self.status_label, False, False, 0)
+        self.detail_label = _make_label(
+            "", style_class="dim-label", wrap=True, max_chars=88, selectable=True
+        )
+        area.pack_start(self.detail_label, False, False, 0)
+        self.enabled_label = _make_label(
+            "", style_class="dim-label", wrap=True, max_chars=88
+        )
+        area.pack_start(self.enabled_label, False, False, 0)
+
+        self.lifetime_label = _make_label(
+            "Closing the window stops a Host that this window started. The background "
+            "Host is a user systemd service: it survives the window and starts at login "
+            "when enabled. It stops when you disable it or log out. To keep it running "
+            "without an interactive login, run:",
+            style_class="dim-label",
+            wrap=True,
+            max_chars=88,
+        )
+        area.pack_start(self.lifetime_label, False, False, 0)
+        linger = _make_label(
+            "loginctl enable-linger $USER",
+            style_class="setup-command",
+            selectable=True,
+        )
+        area.pack_start(linger, False, False, 0)
+
+        self.result_label = _make_label("", wrap=True, max_chars=88, selectable=True)
+        area.pack_start(self.result_label, False, False, 0)
+        self.hint_label = _make_label(
+            "",
+            style_class="diagnostics",
+            wrap=True,
+            max_chars=92,
+            selectable=True,
+        )
+        area.pack_start(self.hint_label, False, False, 0)
+
+        buttons = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        buttons.set_halign(Gtk.Align.END)
+        self.disable_button = _button_label("Stop and Disable")
+        self.disable_button.connect("clicked", lambda *_: self._start("disable"))
+        buttons.pack_start(self.disable_button, False, False, 0)
+        self.restart_button = _button_label("Restart Now")
+        self.restart_button.connect("clicked", lambda *_: self._start("restart"))
+        buttons.pack_start(self.restart_button, False, False, 0)
+        self.enable_button = _button_label("Enable at Login and Start", "suggested-action")
+        self.enable_button.connect("clicked", lambda *_: self._start("enable"))
+        buttons.pack_start(self.enable_button, False, False, 0)
+        area.pack_start(buttons, False, False, 4)
+
+        self.spinner = Gtk.Spinner()
+        self.spinner.set_halign(Gtk.Align.CENTER)
+        area.pack_start(self.spinner, False, False, 0)
+
+        self.connect("response", self._on_response)
+        self.connect("destroy", self._on_destroy)
+        self.connect("delete-event", self._on_delete_event)
+        self.show_all()
+        self.result_label.hide()
+        self.hint_label.hide()
+        self.spinner.hide()
+        self._refresh_status()
+
+    # --------------------------------------------------------------- behavior
+    def _on_response(self, _dialog, response: int) -> None:
+        if response in {Gtk.ResponseType.CLOSE, Gtk.ResponseType.DELETE_EVENT}:
+            self.destroy()
+
+    def _on_delete_event(self, *_args) -> bool:
+        self.destroy()
+        return True
+
+    def _on_destroy(self, *_args) -> None:
+        self.closed = True
+        self._window._background_host_dialog_destroyed(self)
+
+    def _set_busy(self, busy: bool) -> None:
+        self._busy = busy
+        if busy:
+            self.spinner.show()
+            self.spinner.start()
+        else:
+            self.spinner.stop()
+            self.spinner.hide()
+        self._update_buttons()
+
+    def _update_buttons(self) -> None:
+        status = self._status
+        available = bool(status is not None and status.systemd_available)
+        installed = bool(status is not None and status.installed)
+        active = bool(status is not None and status.active)
+        enabled = bool(status is not None and status.enabled)
+        busy = self._busy
+        if busy or not available:
+            self.enable_button.set_sensitive(False)
+            self.disable_button.set_sensitive(False)
+            self.restart_button.set_sensitive(False)
+        else:
+            self.enable_button.set_sensitive(not (active and enabled))
+            self.disable_button.set_sensitive(installed and (active or enabled))
+            self.restart_button.set_sensitive(installed and active)
+        if status is None or not status.systemd_available:
+            self.enable_button.set_label("Enable at Login and Start")
+        elif active and enabled:
+            self.enable_button.set_label("Enabled at Login")
+        elif active:
+            self.enable_button.set_label("Enable at Login")
+        elif installed and enabled:
+            self.enable_button.set_label("Start Now")
+        else:
+            self.enable_button.set_label("Enable at Login and Start")
+
+    def _refresh_status(self) -> None:
+        self._generation += 1
+        generation = self._generation
+        self._set_busy(True)
+        self.status_label.set_text("Checking background host…")
+        self.detail_label.set_text("")
+        self.enabled_label.set_text("")
+
+        def worker() -> None:
+            status = None
+            error = None
+            try:
+                status = service_manage.service_status()
+            except Exception as exc:
+                error = str(exc)
+            GLib.idle_add(self._status_loaded, generation, status, error)
+
+        threading.Thread(
+            target=worker, name="dsh-background-status", daemon=True
+        ).start()
+
+    def _status_loaded(self, generation, status, error):
+        if self.closed or generation != self._generation:
+            return False
+        self._status = status
+        self._apply_status(status, error)
+        self._set_busy(False)
+        return False
+
+    def _apply_status(self, status, error) -> None:
+        if status is None:
+            self.status_label.set_text("Could not read the background host status")
+            self.detail_label.set_text(redact_text(error or "Unknown error"))
+            self.enabled_label.set_text("")
+            return
+        self.status_label.set_text(status.label)
+        details = {
+            "not-installed": (
+                "The optional background host is not installed. Enable it to keep DSH "
+                "running after this window closes."
+            ),
+            "unavailable": (
+                "The app still works with a host managed for this window, but the "
+                "background host cannot be configured until a user systemd manager is available."
+            ),
+            "external": (
+                "A background host not owned by dsh-desktop-host.service is running. "
+                "This dialog will not stop it; stop that host yourself before enabling this service."
+            ),
+            "starting": (
+                "The user service is active. Waiting for the Host to publish its launch URL."
+            ),
+            "stopped": "The user unit is installed but not running.",
+            "active": "The background Host is running and the desktop app attaches to it automatically.",
+        }
+        self.detail_label.set_text(
+            details.get(status.state, "The background Host is running.")
+        )
+        if status.installed:
+            self.enabled_label.set_text(
+                f"Start at login: {'yes' if status.enabled else 'no'}"
+            )
+        elif status.external_host:
+            self.enabled_label.set_text(
+                "A background host is running outside the managed user service."
+            )
+        else:
+            self.enabled_label.set_text("")
+
+    def _start(self, action: str) -> None:
+        if self._busy:
+            return
+        if self._status is None or not self._status.systemd_available:
+            return
+        self._set_busy(True)
+        self.result_label.set_text("Working…")
+        self.result_label.show()
+        self.hint_label.hide()
+        self._window.run_background_action(self, action)
+
+    def operation_finished(self, result, error) -> None:
+        if self.closed:
+            return
+        if result is not None:
+            message = result.message
+            hints = result.hints
+        elif error:
+            message = f"Operation failed: {error}"
+            hints = ()
+        else:
+            message = "The operation did not complete."
+            hints = ()
+        self.result_label.set_text(redact_text(message))
+        self.result_label.show()
+        if hints:
+            self.hint_label.set_text(redact_text("\n".join(hints)))
+            self.hint_label.show()
+        else:
+            self.hint_label.hide()
+        self._refresh_status()
+
+
 # --------------------------------------------------------------------- main window
 class HarnessWindow(Gtk.ApplicationWindow):
     def __init__(self, app: "HarnessApplication", options: Options):
@@ -573,6 +822,12 @@ class HarnessWindow(Gtk.ApplicationWindow):
         self._load_watchdog_id = 0
         self._find_timeout_id = 0
         self._last_find_text = ""
+        self._setup_report: doctor.DoctorReport | None = None
+        self._setup_generation = 0
+        self._setup_checking = False
+        self._background_dialog: BackgroundHostDialog | None = None
+        self._background_busy = False
+        self._switching_background = False
 
         self.set_title(APP_NAME)
         self.set_default_size(self._state.width, self._state.height)
@@ -589,13 +844,13 @@ class HarnessWindow(Gtk.ApplicationWindow):
         self.connect("destroy", self._on_destroy)
         self.show_all()
         self._close_find(focus=False)
-        self._show_loading("Starting the local harness…")
+        self._show_loading("Checking prerequisites…")
 
         if self._state.maximized:
             self.maximize()
 
         self._monitor_id = GLib.timeout_add_seconds(HOST_MONITOR_SECONDS, self._monitor_host)
-        self._begin_host_start(self._new_host())
+        self._start_launch_checks()
 
     # ------------------------------------------------------------------ actions
     def _add_action(self, name: str, callback) -> Gio.SimpleAction:
@@ -614,6 +869,7 @@ class HarnessWindow(Gtk.ApplicationWindow):
         self._zoom_reset_action = self._add_action("zoom-reset", lambda: self._set_zoom(1.0))
         self._add_action("fullscreen", self._action_fullscreen)
         self._open_browser_action = self._add_action("open-browser", self._action_open_browser)
+        self._add_action("background-host", self._show_background_host)
         self._add_action("host-details", self._show_host_details)
         self._add_action("about", self._show_about)
 
@@ -629,6 +885,7 @@ class HarnessWindow(Gtk.ApplicationWindow):
         menu.append("_Full Screen", "win.fullscreen")
         section = Gio.Menu()
         section.append("Open Host in _Browser", "win.open-browser")
+        section.append("_Background Host…", "win.background-host")
         section.append("Host _Details…", "win.host-details")
         menu.append_section(None, section)
         section = Gio.Menu()
@@ -766,6 +1023,10 @@ class HarnessWindow(Gtk.ApplicationWindow):
         self.error_page = self._build_error_page()
         self.stack.add_named(self.error_page, "error")
 
+        # First-run setup --------------------------------------------------
+        self.setup_page = self._build_setup_page()
+        self.stack.add_named(self.setup_page, "setup")
+
         # Start on the branded loading page, not on an empty WebView.
         self.stack.set_visible_child_name("loading")
         outer.pack_start(self.stack, True, True, 0)
@@ -827,6 +1088,274 @@ class HarnessWindow(Gtk.ApplicationWindow):
         center.pack_start(card, False, False, 24)
         scroller.add(center)
         return scroller
+
+    def _build_setup_page(self) -> Gtk.Widget:
+        scroller = Gtk.ScrolledWindow()
+        scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        scroller.set_hexpand(True)
+        scroller.set_vexpand(True)
+        scroller.get_style_context().add_class("error-page")
+
+        center = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        center.set_halign(Gtk.Align.CENTER)
+        center.set_valign(Gtk.Align.CENTER)
+        center.set_hexpand(True)
+        center.set_vexpand(True)
+
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        card.set_border_width(28)
+        card.set_size_request(760, -1)
+        card.get_style_context().add_class("error-card")
+
+        try:
+            icon = Gtk.Image.new_from_file(str(ICON_PATH))
+            icon.set_pixel_size(64)
+            card.pack_start(icon, False, False, 0)
+        except GLib.Error:
+            pass
+
+        title = _make_label("Set up DeepSeek Harness Desktop", style_class="error-title", wrap=True)
+        card.pack_start(title, False, False, 0)
+        intro = _make_label(
+            "This checks the pieces the app needs to run. It does not sign you in, and it "
+            "does not change DSH profiles or credentials — model and provider login stays "
+            "in DSH Settings.",
+            style_class="dim-label",
+            wrap=True,
+            max_chars=88,
+        )
+        card.pack_start(intro, False, False, 0)
+        self.setup_distro_label = _make_label(
+            "", style_class="dim-label", wrap=True, max_chars=88
+        )
+        card.pack_start(self.setup_distro_label, False, False, 0)
+
+        self.setup_checks_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        card.pack_start(self.setup_checks_box, False, False, 4)
+
+        status_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.setup_spinner = Gtk.Spinner()
+        self.setup_spinner.set_size_request(20, 20)
+        status_row.pack_start(self.setup_spinner, False, False, 0)
+        self.setup_status_label = _make_label(
+            "", style_class="dim-label", wrap=True, max_chars=86
+        )
+        status_row.pack_start(self.setup_status_label, True, True, 0)
+        card.pack_start(status_row, False, False, 0)
+
+        buttons = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        buttons.set_halign(Gtk.Align.END)
+        self.setup_copy_button = _button_label("Copy Commands")
+        self.setup_copy_button.connect("clicked", lambda *_: self._setup_copy_commands())
+        buttons.pack_start(self.setup_copy_button, False, False, 0)
+        self.setup_retry_button = _button_label("Check Again")
+        self.setup_retry_button.connect("clicked", lambda *_: self._run_setup_checks())
+        buttons.pack_start(self.setup_retry_button, False, False, 0)
+        self.setup_continue_button = _button_label("Continue", "suggested-action")
+        self.setup_continue_button.connect("clicked", lambda *_: self._setup_continue())
+        buttons.pack_start(self.setup_continue_button, False, False, 0)
+        card.pack_start(buttons, False, False, 4)
+
+        hint = _make_label(
+            "Nothing is installed automatically: the commands above are suggestions for "
+            "your distribution. Support report: dsh-desktop --doctor --json",
+            style_class="dim-label",
+            wrap=True,
+            max_chars=88,
+        )
+        card.pack_start(hint, False, False, 0)
+
+        center.pack_start(card, False, False, 24)
+        scroller.add(center)
+        return scroller
+
+    # ------------------------------------------------------------- setup checks
+    def _start_launch_checks(self) -> None:
+        self._setup_generation += 1
+        generation = self._setup_generation
+        self._setup_checking = True
+        self._show_loading("Checking prerequisites…")
+
+        def worker() -> None:
+            report = None
+            error = None
+            try:
+                report = doctor.run_checks(
+                    profile=self.options.profile,
+                    dsh=self.options.dsh,
+                    cwd=self.options.cwd,
+                    startup_timeout=self.options.startup_timeout,
+                    include_host_runtime=self.options.url is None,
+                )
+            except Exception as exc:
+                error = str(exc)
+            GLib.idle_add(self._launch_checks_done, generation, report, error)
+
+        threading.Thread(target=worker, name="dsh-doctor", daemon=True).start()
+
+    def _launch_checks_done(self, generation, report, error):
+        if self._closing or generation != self._setup_generation:
+            return False
+        self._setup_checking = False
+        if report is None:
+            report = doctor.failure_report(error or "The prerequisite check failed.")
+        if not self._state.setup_complete or not report.ok:
+            self._show_setup(report)
+        else:
+            self._begin_host_start(self._new_host())
+        return False
+
+    def _show_setup(self, report: doctor.DoctorReport) -> None:
+        self._apply_setup_report(report)
+        self.loading_spinner.stop()
+        self._close_find(focus=False)
+        self.header.set_subtitle("Setup required")
+        self.stack.set_visible_child_name("setup")
+        self._update_actions()
+
+    def _apply_setup_report(self, report: doctor.DoctorReport) -> None:
+        self._setup_report = report
+        self._setup_checking = False
+        if report.distro.family:
+            self.setup_distro_label.set_text(
+                f"Detected: {report.distro.label}. Package commands use "
+                f"{doctor.family_name(report.distro.family)} names."
+            )
+        else:
+            self.setup_distro_label.set_text(
+                f"Detected: {report.distro.label}. No distribution-specific command "
+                "mapping is available, so generic hints are shown."
+            )
+        self._render_setup_checks(report)
+        fixes = [
+            check.fix
+            for check in report.checks
+            if check.fix and check.status != doctor.OK
+        ]
+        self.setup_copy_button.set_sensitive(bool(fixes))
+        self.setup_retry_button.set_sensitive(True)
+        self.setup_continue_button.set_sensitive(report.ok)
+        self.setup_spinner.stop()
+        self.setup_spinner.hide()
+        if report.ok:
+            self.setup_status_label.set_text(
+                "All required checks passed. Press Continue to start the local harness."
+            )
+        else:
+            self.setup_status_label.set_text(
+                "Some required checks failed. Install the missing pieces, then press Check Again."
+            )
+
+    def _render_setup_checks(self, report: doctor.DoctorReport) -> None:
+        for child in self.setup_checks_box.get_children():
+            child.destroy()
+        tags = {doctor.OK: "PASS", doctor.FAIL: "FAIL", doctor.WARN: "WARN"}
+        classes = {
+            doctor.OK: "check-ok",
+            doctor.FAIL: "check-fail",
+            doctor.WARN: "check-warn",
+        }
+        for check in report.checks:
+            row = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            row.get_style_context().add_class("setup-check")
+            head = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            tag = _make_label(
+                tags.get(check.status, check.status.upper()),
+                style_class=classes.get(check.status, "check-warn"),
+            )
+            tag.set_size_request(48, -1)
+            head.pack_start(tag, False, False, 0)
+            title = _make_label(
+                check.title, style_class="setup-check-title", wrap=True, max_chars=88
+            )
+            head.pack_start(title, True, True, 0)
+            row.pack_start(head, False, False, 0)
+            if check.message:
+                message = _make_label(
+                    check.message,
+                    style_class="dim-label",
+                    wrap=True,
+                    max_chars=92,
+                    selectable=True,
+                )
+                message.set_margin_start(56)
+                row.pack_start(message, False, False, 0)
+            if check.fix and check.status != doctor.OK:
+                fix = _make_label(
+                    check.fix,
+                    style_class="setup-command",
+                    wrap=True,
+                    max_chars=92,
+                    selectable=True,
+                )
+                fix.set_margin_start(56)
+                row.pack_start(fix, False, False, 0)
+            self.setup_checks_box.pack_start(row, False, False, 0)
+        self.setup_checks_box.show_all()
+
+    def _run_setup_checks(self) -> None:
+        if self._setup_checking or self._closing:
+            return
+        self._setup_generation += 1
+        generation = self._setup_generation
+        self._setup_checking = True
+        self._setup_report = None
+        for child in self.setup_checks_box.get_children():
+            child.destroy()
+        self.setup_status_label.set_text("Checking prerequisites…")
+        self.setup_spinner.show()
+        self.setup_spinner.start()
+        self.setup_retry_button.set_sensitive(False)
+        self.setup_continue_button.set_sensitive(False)
+        self.setup_copy_button.set_sensitive(False)
+
+        def worker() -> None:
+            report = None
+            error = None
+            try:
+                report = doctor.run_checks(
+                    profile=self.options.profile,
+                    dsh=self.options.dsh,
+                    cwd=self.options.cwd,
+                    startup_timeout=self.options.startup_timeout,
+                    include_host_runtime=self.options.url is None,
+                )
+            except Exception as exc:
+                error = str(exc)
+            GLib.idle_add(self._setup_checks_done, generation, report, error)
+
+        threading.Thread(target=worker, name="dsh-doctor-retry", daemon=True).start()
+
+    def _setup_checks_done(self, generation, report, error):
+        if self._closing or generation != self._setup_generation:
+            return False
+        self._setup_checking = False
+        if report is None:
+            report = doctor.failure_report(error or "The prerequisite check failed.")
+        self._apply_setup_report(report)
+        return False
+
+    def _setup_continue(self) -> None:
+        if self._closing or self._setup_checking or self._setup_report is None:
+            return
+        if not self._setup_report.ok:
+            return
+        self._show_loading("Starting the local harness…")
+        self._begin_host_start(self._new_host())
+
+    def _setup_copy_commands(self) -> None:
+        if self._setup_report is None:
+            return
+        fixes = [
+            check.fix
+            for check in self._setup_report.checks
+            if check.fix and check.status != doctor.OK
+        ]
+        if not fixes:
+            return
+        clipboard = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
+        clipboard.set_text("\n".join(fixes), -1)
+        clipboard.store()
 
     # -------------------------------------------------------------- host start
     def _new_host(self) -> HostManager:
@@ -937,6 +1466,8 @@ class HarnessWindow(Gtk.ApplicationWindow):
     def _monitor_host(self):
         if self._closing:
             return False
+        if self._switching_background:
+            return True
         if self._background_service and not self._starting:
             try:
                 background = active_service()
@@ -1094,6 +1625,16 @@ class HarnessWindow(Gtk.ApplicationWindow):
                 pass
         self._popups.clear()
 
+    def _close_background_dialog(self) -> None:
+        dialog = self._background_dialog
+        if dialog is None:
+            return
+        try:
+            dialog.destroy()
+        except Exception:
+            pass
+        self._background_dialog = None
+
     # --------------------------------------------------------------- view helpers
     def _show_loading(self, message: str) -> None:
         self._disarm_load_watchdog()
@@ -1109,6 +1650,9 @@ class HarnessWindow(Gtk.ApplicationWindow):
         self.stack.set_visible_child_name("web")
         if self._host is not None:
             self.header.set_subtitle(self._host_subtitle())
+        if not self._state.setup_complete:
+            self._state.setup_complete = True
+            self._save_state()
         self._update_actions()
         self.webview.grab_focus()
 
@@ -1350,6 +1894,83 @@ class HarnessWindow(Gtk.ApplicationWindow):
             self.webview.grab_focus()
 
     # ------------------------------------------------------------------- dialogs
+    def _show_background_host(self) -> None:
+        if self._background_dialog is not None:
+            self._background_dialog.present()
+            return
+        self._background_dialog = BackgroundHostDialog(self)
+
+    def _background_host_dialog_destroyed(self, dialog) -> None:
+        if self._background_dialog is dialog:
+            self._background_dialog = None
+
+    def run_background_action(self, dialog, action: str) -> None:
+        if self._background_busy:
+            return
+        self._background_busy = True
+        should_release = (
+            action == "enable"
+            and self.options.url is None
+            and self._host is not None
+            and self._host.managed
+            and not self._background_service
+        )
+        local_host = self._host if should_release else None
+        if should_release:
+            self._switching_background = True
+
+        def worker() -> None:
+            result = None
+            error = None
+            try:
+                if local_host is not None:
+                    local_host.stop()
+                if action == "enable":
+                    result = service_manage.enable_service(
+                        str(service_manage.host_executable()),
+                        restart_if_active=False,
+                    )
+                elif action == "disable":
+                    result = service_manage.disable_service()
+                else:
+                    result = service_manage.restart_service()
+            except Exception as exc:
+                error = str(exc)
+            GLib.idle_add(
+                self._background_action_done,
+                dialog,
+                action,
+                result,
+                error,
+                should_release,
+            )
+
+        threading.Thread(
+            target=worker, name="dsh-background-action", daemon=True
+        ).start()
+
+    def _background_action_done(self, dialog, action, result, error, should_release):
+        if self._closing:
+            return False
+        self._background_busy = False
+        if not getattr(dialog, "closed", False):
+            dialog.operation_finished(result, error)
+        ok = bool(result is not None and result.ok)
+        reattach = False
+        if action == "enable":
+            if self.options.url is None:
+                if ok:
+                    reattach = True
+                elif should_release:
+                    reattach = True
+        elif action in {"disable", "restart"}:
+            if ok and self.options.url is None and self._background_service:
+                reattach = True
+        if reattach:
+            self._begin_host_start(self._new_host())
+        self._switching_background = False
+        return False
+
     def _show_host_details(self) -> None:
         dialog = Gtk.Dialog(title="Host Details", transient_for=self, modal=True)
         dialog.add_button("_Close", Gtk.ResponseType.CLOSE)
@@ -1456,6 +2077,7 @@ class HarnessWindow(Gtk.ApplicationWindow):
                 height=height,
                 maximized=maximized,
                 zoom=self._zoom,
+                setup_complete=self._state.setup_complete,
             ).save(self._state_path)
         except OSError:
             pass
@@ -1464,12 +2086,14 @@ class HarnessWindow(Gtk.ApplicationWindow):
         self._closing = True
         self._save_state()
         self._close_popups()
+        self._close_background_dialog()
         return False
 
     def _on_destroy(self, *_args):
         self._closing = True
         self._destroyed = True
         self._close_popups()
+        self._close_background_dialog()
 
     def cleanup(self) -> None:
         if self._cleaned:
@@ -1487,6 +2111,7 @@ class HarnessWindow(Gtk.ApplicationWindow):
                 GLib.source_remove(self._find_timeout_id)
                 self._find_timeout_id = 0
             self._close_popups()
+            self._close_background_dialog()
             if self._host is not None:
                 self._host.stop()
                 if self.options.debug:

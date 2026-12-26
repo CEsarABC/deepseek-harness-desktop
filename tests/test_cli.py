@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import contextlib
+import io
 import unittest
 from pathlib import Path
 
@@ -16,6 +18,9 @@ class CliTests(unittest.TestCase):
         self.assertEqual(options.port, 3088)
         self.assertFalse(options.no_background)
         self.assertFalse(options.debug)
+        self.assertFalse(options.doctor)
+        self.assertFalse(options.json)
+        self.assertFalse(options.test_host)
         self.assertEqual(options.cwd, Path.cwd())
 
     def test_attach_and_custom_options(self):
@@ -45,6 +50,19 @@ class CliTests(unittest.TestCase):
         self.assertEqual(options.startup_timeout, 12.5)
         self.assertTrue(options.debug)
         self.assertTrue(options.no_background)
+
+    def test_doctor_options(self):
+        options = parse_args(["--doctor", "--json", "--test-host"])
+        self.assertTrue(options.doctor)
+        self.assertTrue(options.json)
+        self.assertTrue(options.test_host)
+
+    def test_json_and_test_host_require_doctor(self):
+        for flag in ("--json", "--test-host"):
+            with self.subTest(flag=flag), self.assertRaises(SystemExit) as caught:
+                with contextlib.redirect_stderr(io.StringIO()):
+                    parse_args([flag])
+            self.assertEqual(caught.exception.code, 2)
 
 
 if __name__ == "__main__":

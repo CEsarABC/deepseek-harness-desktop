@@ -20,6 +20,9 @@ class Options:
     startup_timeout: float
     debug: bool
     no_background: bool
+    doctor: bool = False
+    json: bool = False
+    test_host: bool = False
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -85,12 +88,42 @@ def build_parser() -> argparse.ArgumentParser:
             "still occupies the default port."
         ),
     )
+    parser.add_argument(
+        "--doctor",
+        action="store_true",
+        help=(
+            "Check the prerequisites for running the app, print one result per "
+            "line with a fix, and exit. Uses no display and changes no DSH data."
+        ),
+    )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        help=(
+            "With --doctor, print a machine-readable support report. Launch "
+            "URLs and tokens are redacted."
+        ),
+    )
+    parser.add_argument(
+        "--test-host",
+        action="store_true",
+        help=(
+            "With --doctor, also start the configured profile on an ephemeral "
+            "loopback port, wait for its launch URL, then stop it. The normal "
+            "3088 host is never touched."
+        ),
+    )
     parser.add_argument("--version", action="version", version=f"dsh-desktop {__version__}")
     return parser
 
 
 def parse_args(argv: list[str] | None = None) -> Options:
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.json and not args.doctor:
+        parser.error("--json requires --doctor")
+    if args.test_host and not args.doctor:
+        parser.error("--test-host requires --doctor")
     return Options(
         url=args.url,
         profile=args.profile,
@@ -100,4 +133,7 @@ def parse_args(argv: list[str] | None = None) -> Options:
         startup_timeout=args.startup_timeout,
         debug=args.debug,
         no_background=args.no_background,
+        doctor=args.doctor,
+        json=args.json,
+        test_host=args.test_host,
     )

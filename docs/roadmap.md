@@ -1,6 +1,7 @@
 # Roadmap
 
-Status: planning · current release: v0.2.1 · last updated: 2026-12-26
+Status: v0.3 released in 0.3.0; v0.4 planned · current release: v0.3.0 ·
+last updated: 2026-12-26
 
 DeepSeek Harness Desktop is a native Linux shell for DeepSeek Harness. This
 roadmap covers the next two releases, **v0.3** and **v0.4**. Anything under
@@ -267,17 +268,39 @@ installs; entries have licenses checked; docs explain the trust caveats.
   plugin territory.
 - Native packaging (RPM/DEB/AppImage/Flatpak), auto-update, Windows/macOS ports.
 
+## Decisions taken in v0.3
+
+- `--doctor` and the setup screen only show copyable per-distro commands; they
+  never run `sudo` or install `dsh`/Node. The launcher log and all reports are
+  redacted.
+- The optional Host boot check is the explicit `--doctor --test-host`. It uses
+  port 0, waits for the URL and stops the Host; the setup page's Continue
+  starts the normal Host instead.
+- The app and `install.sh --with-service` share `dsh_desktop.service_manage`
+  for the user unit. Enabling from a window that owns a local Host stops that
+  owned Host so port 3088 is free, then attaches the window to the background
+  Host. A Host started elsewhere is never stopped by the app.
+- Attach mode (`--url`) does not require a resolvable `dsh`/Node in the setup
+  screen, because the shell does not manage a Host in that mode.
+- openSUSE hints use the Tumbleweed package names `python3-gobject`, `gtk3`,
+  `libwebkit2gtk-4_1-0`, `typelib-1_0-Gtk-3_0` and
+  `typelib-1_0-WebKit2-4_1`.
+
 ## Open questions
 
 1. Where should the notification plugin live (separate repo vs a directory here),
    and which DSH events/API does the first version use?
 2. Tray backend and optional dependency policy across future packaging.
 3. Should the app ever install `dsh`/Node for the user, or only show copyable
-   commands? Current plan: commands only.
+   commands? Resolved in 0.3.0: commands only; the app never installs packages
+   or `dsh`/Node.
 4. Best way to run the optional Host boot check in `--doctor` without disturbing
    an existing Host: ephemeral port? temporary profile? explicit "Test host"
-   button?
+   button? Resolved in 0.3.0: explicit `--doctor --test-host` using port 0;
+   the setup page's Continue starts the normal Host.
 5. GUI autostart semantics: start visible, minimized, or Host-service only until
-   the tray exists?
+   the tray exists? Resolved in 0.3.0: no GUI autostart; enabling the user unit
+   is the only login behavior. Tray/minimized stays in v0.4.
 6. Index hosting (GitHub Pages vs release URL) and who reviews community entries.
 7. Version bumps: v0.3.0 and v0.4.0 as planned, or one release if timelines merge?
+   v0.3.0 is released; v0.4.0 remains the planned next release.

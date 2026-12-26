@@ -19,12 +19,29 @@ class UiStateTests(unittest.TestCase):
     def test_round_trip_is_private(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "config" / "dsh-desktop" / "state.json"
-            UiState(width=1280, height=800, maximized=True, zoom=1.25).save(path)
+            UiState(
+                width=1280, height=800, maximized=True, zoom=1.25, setup_complete=True
+            ).save(path)
             self.assertEqual(
                 UiState.load(path),
-                UiState(width=1280, height=800, maximized=True, zoom=1.25),
+                UiState(
+                    width=1280,
+                    height=800,
+                    maximized=True,
+                    zoom=1.25,
+                    setup_complete=True,
+                ),
             )
             self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+
+    def test_older_state_without_setup_marker_is_already_set_up(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "state.json"
+            path.write_text(
+                json.dumps({"width": 1000, "height": 700, "maximized": False, "zoom": 1.0}),
+                encoding="utf-8",
+            )
+            self.assertTrue(UiState.load(path).setup_complete)
 
     def test_corrupt_or_out_of_range_values_are_clamped(self):
         with tempfile.TemporaryDirectory() as tmp:

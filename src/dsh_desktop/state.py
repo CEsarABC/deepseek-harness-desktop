@@ -19,6 +19,7 @@ class UiState:
     height: int = 900
     maximized: bool = False
     zoom: float = 1.0
+    setup_complete: bool = False
 
     def normalized(self) -> "UiState":
         """Clamp values loaded from an older or hand-edited state file."""
@@ -28,6 +29,7 @@ class UiState:
             height=max(520, min(int(self.height), 4320)),
             maximized=bool(self.maximized),
             zoom=max(0.5, min(float(self.zoom), 2.0)),
+            setup_complete=bool(self.setup_complete),
         )
 
     @classmethod
@@ -44,6 +46,10 @@ class UiState:
                 height=data.get("height", 900),
                 maximized=data.get("maximized", False),
                 zoom=data.get("zoom", 1.0),
+                # Older releases wrote this file after a successful run and
+                # have no setup marker; do not send those users through the
+                # first-run screen again unless a required check is failing.
+                setup_complete=data.get("setup_complete", True),
             ).normalized()
         except (TypeError, ValueError):
             return cls()
