@@ -34,14 +34,6 @@ DESKTOP_FILE="$APPS_DIR/dev.harness.DshDesktop.desktop"
 BIN_LINK="$BIN_HOME/dsh-desktop"
 SYSTEMD_USER_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
 HOST_UNIT="$SYSTEMD_USER_DIR/dsh-desktop-host.service"
-if [ -n "${DSH_DESKTOP_RUNTIME_DIR:-}" ]; then
-    HOST_STATE_DIR="$DSH_DESKTOP_RUNTIME_DIR"
-elif [ -n "${XDG_RUNTIME_DIR:-}" ]; then
-    HOST_STATE_DIR="$XDG_RUNTIME_DIR/dsh-desktop"
-else
-    HOST_STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/dsh-desktop"
-fi
-HOST_STATE_FILE="$HOST_STATE_DIR/host.json"
 
 for file in bin/dsh-desktop bin/dsh-desktop-host run.sh src/dsh_desktop assets/icon.svg assets/icon-256.png assets/style.css README.md LICENSE NOTICE Makefile docs tools tests assets/dev.harness.DshDesktop.desktop.in assets/dsh-desktop-host.service.in; do
     if [ ! -e "$DIR/$file" ]; then
@@ -105,53 +97,11 @@ if ! command -v dsh >/dev/null 2>&1; then
 fi
 
 if [ "$WITH_SERVICE" -eq 1 ]; then
-    mkdir -p -- "$SYSTEMD_USER_DIR"
-    python3 - "$DIR/assets/dsh-desktop-host.service.in" "$HOST_UNIT" "$INSTALL_DIR/bin/dsh-desktop-host" <<'PY'
-import pathlib
-import sys
-
-template, destination, executable = sys.argv[1:4]
-text = pathlib.Path(template).read_text(encoding="utf-8")
-text = text.replace("@EXEC@", executable)
-pathlib.Path(destination).write_text(text, encoding="utf-8")
-PY
-    chmod 644 "$HOST_UNIT"
-    if command -v systemctl >/dev/null 2>&1; then
-        systemctl --user daemon-reload >/dev/null 2>&1 || true
-        if systemctl --user enable dsh-desktop-host.service >/dev/null 2>&1; then
-            # Force a fresh state file so "ready" means this service instance
-            # published a URL, not that a stale file happened to exist.
-            rm -f -- "$HOST_STATE_FILE"
-            if systemctl --user is-active --quiet dsh-desktop-host.service; then
-                systemctl --user restart dsh-desktop-host.service || true
-            else
-                systemctl --user start dsh-desktop-host.service || true
-            fi
-            ready=0
-            for _ in $(seq 1 60); do
-                if systemctl --user is-active --quiet dsh-desktop-host.service \
-                    && [ -f "$HOST_STATE_FILE" ]; then
-                    ready=1
-                    break
-                fi
-                if ! systemctl --user is-active --quiet dsh-desktop-host.service; then
-                    break
-                fi
-                sleep 0.25
-            done
-            if [ "$ready" -eq 1 ]; then
-                echo "Background host service is enabled and ready."
-            else
-                echo "Warning: the background host service did not become ready. Check:" >&2
-                echo "  systemctl --user status dsh-desktop-host.service" >&2
-                echo "  If a DeepSeek Harness Desktop window is already open, close it and restart the service." >&2
-            fi
-        else
-            echo "Warning: could not enable dsh-desktop-host.service." >&2
-        fi
-    else
-        echo "Warning: systemctl was not found; $HOST_UNIT is installed but not enabled." >&2
-    fi
+    # The same Python module the app uses renders the unit, enables it at login,
+    # starts it and waits for the background Host to publish its launch URL.
+    PYTHONPATH="$INSTALL_DIR/src${PYTHONPATH:+:$PYTHONPATH}" \
+        python3 -m dsh_desktop.service_manage install-service \
+            --executable "$INSTALL_DIR/bin/dsh-desktop-host"
 fi
 
 echo

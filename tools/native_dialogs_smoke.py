@@ -19,6 +19,7 @@ Run from a graphical session:
 from __future__ import annotations
 
 import json
+import os
 import sys
 import tempfile
 import weakref
@@ -102,6 +103,14 @@ class FakeFileChooser(GObject.Object):
 class DialogSmoke:
     def __init__(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
+        self.config_home = Path(self.tmp.name) / "config"
+        state_dir = self.config_home / "dsh-desktop"
+        state_dir.mkdir(parents=True)
+        (state_dir / "state.json").write_text(
+            json.dumps({"setup_complete": True}) + "\n", encoding="utf-8"
+        )
+        self.original_config_home = os.environ.get("XDG_CONFIG_HOME")
+        os.environ["XDG_CONFIG_HOME"] = str(self.config_home)
         self.upload = Path(self.tmp.name) / "dsh-upload-probe.txt"
         self.download = Path(self.tmp.name) / "dsh-download-probe.txt"
         self.upload.write_text("upload body", encoding="utf-8")
@@ -151,6 +160,10 @@ class DialogSmoke:
         GLib.timeout_add_seconds(60, self._timeout)
         code = int(self.app.run([sys.argv[0]]) or 0)
         Gtk.FileChooserNative = self.original_chooser
+        if self.original_config_home is None:
+            os.environ.pop("XDG_CONFIG_HOME", None)
+        else:
+            os.environ["XDG_CONFIG_HOME"] = self.original_config_home
         self.tmp.cleanup()
         if self.failed or code != 0:
             print("[dialog-smoke] FAILED", flush=True)

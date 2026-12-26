@@ -37,6 +37,14 @@ class BackgroundSmoke:
     def __init__(self) -> None:
         self.tmp = tempfile.TemporaryDirectory(prefix="dsh-background-smoke-")
         self.runtime = Path(self.tmp.name) / "run" / "dsh-desktop"
+        self.config_home = Path(self.tmp.name) / "config"
+        state_dir = self.config_home / "dsh-desktop"
+        state_dir.mkdir(parents=True)
+        (state_dir / "state.json").write_text(
+            json.dumps({"setup_complete": True}) + "\n", encoding="utf-8"
+        )
+        self.original_config_home = os.environ.get("XDG_CONFIG_HOME")
+        os.environ["XDG_CONFIG_HOME"] = str(self.config_home)
         self.stdout_file = Path(self.tmp.name) / "service.stdout"
         self.stderr_file = Path(self.tmp.name) / "service.stderr"
         self.service = None
@@ -238,6 +246,10 @@ class BackgroundSmoke:
             os.environ.pop("DSH_DESKTOP_RUNTIME_DIR", None)
         else:
             os.environ["DSH_DESKTOP_RUNTIME_DIR"] = self.original_runtime_override
+        if self.original_config_home is None:
+            os.environ.pop("XDG_CONFIG_HOME", None)
+        else:
+            os.environ["XDG_CONFIG_HOME"] = self.original_config_home
         self.tmp.cleanup()
 
 

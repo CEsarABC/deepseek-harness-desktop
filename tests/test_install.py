@@ -39,7 +39,8 @@ class InstallScriptTests(unittest.TestCase):
               *" start dsh-desktop-host.service"*|*" restart dsh-desktop-host.service"*)
                   touch "$FAKE_SYSTEMCTL_MARKER"
                   mkdir -p "$(dirname "$FAKE_HOST_STATE")"
-                  printf '{"version":2}\\n' > "$FAKE_HOST_STATE"
+                  printf '{"version":2,"url":"http://127.0.0.1:3088/?token=fake-background-token","port":3088,"profile":"web","dsh_home":"%s","service_pid":12345,"started_at":1.0}\\n' "$HOME/.dsh" > "$FAKE_HOST_STATE"
+                  chmod 600 "$FAKE_HOST_STATE"
                   exit 0 ;;
               *" disable --now "*"dsh-desktop-host.service"*) rm -f "$FAKE_SYSTEMCTL_MARKER"; exit 0 ;;
               *" enable "*"dsh-desktop-host.service"*) exit 0 ;;
@@ -111,7 +112,7 @@ class InstallScriptTests(unittest.TestCase):
             timeout=15,
         )
         self.assertEqual(version.returncode, 0, version.stderr)
-        self.assertIn("dsh-desktop 0.2.1", version.stdout)
+        self.assertIn("dsh-desktop 0.3.0", version.stdout)
 
         uninstall = subprocess.run(
             [str(ROOT / "uninstall.sh")],

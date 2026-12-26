@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -35,6 +36,15 @@ from dsh_desktop.cli import parse_args  # noqa: E402
 
 class UiSmoke:
     def __init__(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory(prefix="dsh-ui-smoke-")
+        config_home = Path(self.tmp.name) / "config"
+        state_dir = config_home / "dsh-desktop"
+        state_dir.mkdir(parents=True)
+        (state_dir / "state.json").write_text(
+            json.dumps({"setup_complete": True}) + "\n", encoding="utf-8"
+        )
+        self.original_config_home = os.environ.get("XDG_CONFIG_HOME")
+        os.environ["XDG_CONFIG_HOME"] = str(config_home)
         self.app = appmod.HarnessApplication(
             parse_args(["--cwd", "/tmp", "--no-background", "--port", "0"])
         )
@@ -99,6 +109,11 @@ class UiSmoke:
         GLib.timeout_add_seconds(75, self._global_timeout)
         code = int(self.app.run([sys.argv[0]]) or 0)
         appmod._save_uri = self.original_save_uri
+        if self.original_config_home is None:
+            os.environ.pop("XDG_CONFIG_HOME", None)
+        else:
+            os.environ["XDG_CONFIG_HOME"] = self.original_config_home
+        self.tmp.cleanup()
         self._check_finished()
         if self.failed or code != 0:
             print("[ui-smoke] FAILED", flush=True)
