@@ -18,9 +18,12 @@ Chromium, no browser tab.
 
 ![DeepSeek Harness Desktop running the DSH Plugins page in a native GTK window](docs/screenshot.png)
 
-> **Status:** 0.4.2, Linux only. Tested against DSH `0.3.0-rc.4` on Fedora 45
+> **Status:** 0.4.3, Linux only. Tested against DSH `0.3.0-rc.4` on Fedora 45
 > with GTK 3.24, WebKitGTK 2.54 and Firefox 162. This is an unofficial shell;
 > it is not published or endorsed by DeepSeek.
+>
+> 0.4.3 isolates the repository smoke tests from a running app's runtime
+> markers. It has no user-facing behavior change.
 >
 > 0.4.2 simplifies the tray icon: a borderless white fish that turns orange for
 > attention, matching the surrounding monochrome tray icons.
@@ -34,7 +37,8 @@ Chromium, no browser tab.
 > an optional DSH background notification plugin, and a curated desktop plugin
 > index. The app's managed and background hosts still bind loopback only.
 >
-> Release notes: [0.4.2](docs/releases/v0.4.2.md),
+> Release notes: [0.4.3](docs/releases/v0.4.3.md),
+> [0.4.2](docs/releases/v0.4.2.md),
 > [0.4.1](docs/releases/v0.4.1.md),
 > [0.4.0](docs/releases/v0.4.0.md), [0.3.0](docs/releases/v0.3.0.md).
 

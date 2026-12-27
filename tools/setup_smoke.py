@@ -33,8 +33,16 @@ class SetupSmoke:
     def __init__(self) -> None:
         self.tmp = tempfile.TemporaryDirectory(prefix="dsh-setup-smoke-")
         self.config_home = Path(self.tmp.name) / "config"
+        runtime = Path(self.tmp.name) / "runtime"
+        runtime.mkdir()
         self.original_config_home = os.environ.get("XDG_CONFIG_HOME")
+        self.original_runtime_env = {
+            key: os.environ.get(key)
+            for key in ("XDG_RUNTIME_DIR", "DSH_DESKTOP_RUNTIME_DIR")
+        }
         os.environ["XDG_CONFIG_HOME"] = str(self.config_home)
+        os.environ["XDG_RUNTIME_DIR"] = str(runtime)
+        os.environ["DSH_DESKTOP_RUNTIME_DIR"] = str(runtime)
         appmod.APP_ID = f"dev.harness.DshDesktop.Smoke{os.getpid()}"
         self.dsh_path = Path(self.tmp.name) / "fake-dsh"
         self.app = appmod.HarnessApplication(
@@ -84,6 +92,11 @@ class SetupSmoke:
             os.environ.pop("XDG_CONFIG_HOME", None)
         else:
             os.environ["XDG_CONFIG_HOME"] = self.original_config_home
+        for key, value in self.original_runtime_env.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
         self.tmp.cleanup()
         if self.failed or code != 0:
             print("[setup-smoke] FAILED", flush=True)
