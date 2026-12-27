@@ -139,6 +139,13 @@ class ServiceManageTests(unittest.TestCase):
         self.assertTrue(restarted.ok, restarted.message)
         self.assertIn("restart dsh-desktop-host.service", self._calls())
 
+        stopped = service_manage.stop_service(wait_seconds=2)
+        self.assertTrue(stopped.ok, stopped.message)
+        self.assertFalse(stopped.status.active)
+        self.assertTrue(stopped.status.enabled)
+        self.assertEqual(stopped.status.label, "Installed, stopped")
+        self.assertIn("stop dsh-desktop-host.service", self._calls())
+
         disabled = service_manage.disable_service(wait_seconds=2)
         self.assertTrue(disabled.ok, disabled.message)
         self.assertFalse(disabled.status.active)
@@ -230,4 +237,3 @@ class ServiceManageTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
-

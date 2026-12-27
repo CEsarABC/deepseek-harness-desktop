@@ -45,6 +45,10 @@ class UiSmoke:
         )
         self.original_config_home = os.environ.get("XDG_CONFIG_HOME")
         os.environ["XDG_CONFIG_HOME"] = str(config_home)
+        # Keep this smoke independent from a desktop app that may already be
+        # running for the user (single-instance Gtk.Application otherwise
+        # forwards the launch and exits immediately).
+        appmod.APP_ID = f"dev.harness.DshDesktop.Smoke{os.getpid()}"
         self.app = appmod.HarnessApplication(
             parse_args(["--cwd", "/tmp", "--no-background", "--port", "0"])
         )

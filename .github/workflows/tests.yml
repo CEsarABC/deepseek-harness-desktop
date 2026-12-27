@@ -28,3 +28,16 @@ jobs:
 
       - name: Run unit tests
         run: PYTHONPATH=src python3 -m unittest discover -s tests -v
+
+      - name: Set up Node for plugin-index validation
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Install the DSH plugin-index parser
+        run: |
+          npm install --no-save --no-package-lock --ignore-scripts \
+            @deepseek-ai/dsh-plugin-market-index@0.3.0-rc.4
+
+      - name: Validate the curated plugin index
+        run: node tools/validate_plugin_index.mjs docs/plugin-index/index.json

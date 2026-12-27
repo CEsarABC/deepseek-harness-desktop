@@ -10,6 +10,7 @@ DESKTOP_FILE="$DATA_HOME/applications/dev.harness.DshDesktop.desktop"
 BIN_LINK="$BIN_HOME/dsh-desktop"
 SYSTEMD_USER_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
 HOST_UNIT="$SYSTEMD_USER_DIR/dsh-desktop-host.service"
+AUTOSTART_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/autostart/dev.harness.DshDesktop.desktop"
 
 # Refuse to remove anything that is not the directory this project installs.
 case "$INSTALL_DIR" in
@@ -49,6 +50,7 @@ if [ -L "$BIN_LINK" ]; then
 fi
 
 rm -f -- "$DESKTOP_FILE" \
+    "$AUTOSTART_FILE" \
     "$DATA_HOME/icons/hicolor/scalable/apps/dsh-desktop.svg" \
     "$DATA_HOME/icons/hicolor/256x256/apps/dsh-desktop.png"
 rm -rf -- "$INSTALL_DIR"

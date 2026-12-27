@@ -18,6 +18,7 @@ class CliTests(unittest.TestCase):
         self.assertEqual(options.port, 3088)
         self.assertFalse(options.no_background)
         self.assertFalse(options.debug)
+        self.assertFalse(options.minimized)
         self.assertFalse(options.doctor)
         self.assertFalse(options.json)
         self.assertFalse(options.test_host)
@@ -56,6 +57,9 @@ class CliTests(unittest.TestCase):
         self.assertTrue(options.doctor)
         self.assertTrue(options.json)
         self.assertTrue(options.test_host)
+
+    def test_minimized_option(self):
+        self.assertTrue(parse_args(["--minimized"]).minimized)
 
     def test_json_and_test_host_require_doctor(self):
         for flag in ("--json", "--test-host"):

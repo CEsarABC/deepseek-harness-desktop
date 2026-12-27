@@ -28,6 +28,7 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from gi.repository import GLib  # noqa: E402
 
+import dsh_desktop.app as appmod  # noqa: E402
 from dsh_desktop.app import HarnessApplication  # noqa: E402
 from dsh_desktop.cli import parse_args  # noqa: E402
 from dsh_desktop.service_state import active_service  # noqa: E402
@@ -45,6 +46,7 @@ class BackgroundSmoke:
         )
         self.original_config_home = os.environ.get("XDG_CONFIG_HOME")
         os.environ["XDG_CONFIG_HOME"] = str(self.config_home)
+        appmod.APP_ID = f"dev.harness.DshDesktop.Smoke{os.getpid()}"
         self.stdout_file = Path(self.tmp.name) / "service.stdout"
         self.stderr_file = Path(self.tmp.name) / "service.stderr"
         self.service = None

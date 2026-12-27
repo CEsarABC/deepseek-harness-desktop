@@ -64,6 +64,8 @@ bin/dsh-desktop
              │   └─ error page
              ├─ HostManager (threaded lifecycle)
              ├─ BackgroundHostDialog (status + enable/disable/restart)
+             ├─ DesktopIntegrationDialog (tray/login/notification options)
+             ├─ TrayIndicator (optional StatusNotifier menu)
              └─ popup windows (rare, local DSH UI only)
 ```
 
@@ -154,6 +156,8 @@ app's **Background Host** dialog call it, so they cannot drift.
   unit to stop. It keeps the unit file so the dialog can show "installed,
   stopped".
 - `restart_service()` restarts only the user unit and waits for the new URL.
+- `stop_service()` stops the user unit without changing whether it starts at
+  login; the tray's **Stop background host** uses it.
 - `service_status()` reports not installed, installed/stopped, active with its
   port, user-systemd-unavailable, or an unmanaged background host.
 
@@ -163,7 +167,7 @@ Host first so the fixed port 3088 is free; after the service is ready the
 window reattaches to it. On failure the dialog shows the systemd status and
 journal commands. Without a user systemd manager it explains the limitation
 and leaves the app in managed mode. Closing the window quits the shell; only
-the enabled service survives.
+the enabled service survives, unless close-to-tray is enabled (see below).
 
 ### First-run setup and diagnostics
 
@@ -186,6 +190,76 @@ require the managed-host runtime, so the `dsh`/Node checks are omitted from the
 setup report. The missing-GTK path cannot show a GTK window, so `main.py`
 prints the doctor report, writes the log and tries `zenity`, `kdialog` or
 `xmessage` for a visible error.
+
+### Tray, close-to-tray and login start
+
+`tray.py` keeps its top-level imports GTK-free and loads
+AyatanaAppIndicator3 or the older AppIndicator3 on demand.
+`tray_availability()` reports whether the library and a session
+StatusNotifier watcher (`org.kde.StatusNotifierWatcher` or
+`org.freedesktop.StatusNotifierWatcher`) are present; a missing watcher is the
+normal GNOME-without-extension case. The tray action model is the
+`TRAY_MENU_ITEMS` table: Open, Restart background host, Stop background host,
+Open Host in browser, Quit. `build_menu()` turns it into a `Gtk.Menu` whose
+items activate the corresponding application actions (`app.present`,
+`app.restart-background-host`, `app.stop-background-host`,
+`app.open-host-browser`, `app.quit`). The two host actions run
+`service_manage` in worker threads and report the outcome with a native
+notification.
+
+The window owns an optional `TrayIndicator`; the Desktop Integration dialog
+creates or destroys it. `UiState` persists `tray_enabled`, `close_to_tray`,
+`start_at_login` and `notifications_enabled`, and
+`DesktopIntegrationDialog` applies them immediately. `autostart.py` writes the
+opt-in `$XDG_CONFIG_HOME/autostart/dev.harness.DshDesktop.desktop` entry with
+`--minimized`; `uninstall.sh` removes it. `--minimized` hides the window only
+when a tray indicator was actually created, so an unavailable tray can never
+make the app unreachable. With close-to-tray on, the window's delete handler
+hides the window and returns True; otherwise it keeps the original quit path.
+A managed Host therefore survives a tray hide until **Quit**, while a
+background Host service is independent of either path.
+
+### Notifications
+
+The shell connects WebKit's `show-notification` signal for every WebView. The
+handler checks the running notification preference and the same DSH-origin
+policy as permissions; non-DSH origins are suppressed. `notify.py` redacts
+URLs/tokens, collapses whitespace and bounds title/body before anything
+reaches a desktop notification. `HarnessApplication.show_web_notification()`
+keeps a bounded map of WebKit notification objects and sends a
+`Gio.Notification` whose default action is `app.notification-click` with that
+map key. Activating it presents the window and calls the original WebKit
+notification's `clicked()`, so the page's onclick handler runs too.
+Notification permission requests are denied while the window-open opt-out is
+active.
+
+The window-closed layer is a separate DSH Host bundle in
+[CEsarABC/dsh-desktop-notifications](https://github.com/CEsarABC/dsh-desktop-notifications).
+It listens to durable `session/event` `turn/end` events (completed/error) and
+the `approval/request` waterfall (always continuing `next()`), maps them to a
+fixed label plus session/workspace name, and runs `notify-send` without a
+shell. It never includes prompt/response text, tool arguments, approval
+reasons, error text or tokens; `nameSource` defaults to the workspace name and
+the name is still sanitized. It skips subagent sessions by default and can be
+turned off field by field. Presence coordination uses `presence.py`'s
+`shell.pid` marker: the window writes it on map and clears it on unmap/quit,
+and the plugin suppresses itself only while the marker names a live
+`dsh_desktop` process. A window hidden in the tray or closed therefore
+receives the plugin's notifications, while a visible window does not get
+duplicates.
+
+### Curated plugin index
+
+`docs/plugin-index/index.json` is a format-1 DSH plugin index served by GitHub
+Pages from the `main` branch `/docs` path. It lists the companion notification
+plugin from a commit-pinned Git source with an explicit `engines.dsh` range;
+the README documents how to enable DSH's experimental **Custom plugin
+indexes**, add the source, and the trust limits of unsigned third-party
+indexes. The app never adds an index source or installs a plugin.
+`tools/validate_plugin_index.mjs` runs DSH's own
+`@deepseek-ai/dsh-plugin-market-index` parser; CI installs that parser and
+validates the file. The static unit test also checks format, source pins and
+local icons.
 
 ### Failure states
 
@@ -210,6 +284,12 @@ prints the doctor report, writes the log and tries `zenity`, `kdialog` or
 - **Background host action fails:** the Background Host dialog shows the
   `systemctl --user status` and `journalctl --user` commands to investigate;
   only the managed unit is ever stopped or restarted.
+- **Tray unavailable:** the app checks for the library and a StatusNotifier
+  watcher before offering tray features and reports the exact reason in the
+  Desktop Integration dialog. It never hides a window without a working tray.
+- **Notification delivery fails:** sending a GIO notification and spawning
+  `notify-send` are both best-effort and never disturb the WebView, approval or
+  session event that triggered them.
 
 The GTK thread never blocks on host stdout. Host start runs in a daemon
 thread, then hands the result back with `GLib.idle_add`. All WebKit and GTK
@@ -228,7 +308,10 @@ worse.
 - Media playback requires a gesture; file URL access and universal file
   access from file URLs are disabled.
 - Clipboard and notification permission requests are allowed only while the
-  requesting view is on the DSH origin.
+  requesting view is on the DSH origin. Notification permission is additionally
+  denied when **Desktop Integration → Show desktop notifications while the
+  window is open** is off, and `show-notification` uses the same origin and
+  preference checks plus text redaction before creating a native notification.
 - Microphone/camera requests from the DSH origin show a native Allow/Cancel
   prompt before WebKit is given the answer. This keeps DSH's experimental
   voice-input (getUserMedia + MediaRecorder) usable without silently granting
@@ -304,12 +387,18 @@ window is destroyed, so no blank helper windows linger after sign-in.
 - Actions (`win.back`, `win.reload`, `win.find`, zoom, full screen, …) are
   real GAction entries and have accelerators. The header buttons are bound to
   the same actions. Quit is an application action (`app.quit`) so it still
-  works while a popup window has focus.
+  works while a popup window has focus. Application actions `app.present`,
+  `app.open-host-browser`, `app.restart-background-host`,
+  `app.stop-background-host` and `app.notification-click` back the tray menu
+  and notification clicks; `win.desktop-integration` opens the preferences
+  dialog.
 - Find-in-page wraps WebKit's `FindController` and shows match counts.
 - The find bar, error/loading pages and diagnostics are native GTK widgets, not
   browser chrome.
 - Window size, maximized state and zoom are persisted to the XDG config
-  directory with mode 0600.
+  directory with mode 0600, together with `setup_complete`, the tray /
+  close-to-tray / login / notification preferences. A visible window writes
+  the `shell.pid` presence marker; map/unmap events keep it in sync.
 - SIGINT/SIGTERM are converted to an application quit by a GLib Unix signal
   source.
 
@@ -331,6 +420,15 @@ window is destroyed, so no blank helper windows linger after sign-in.
 - The background host's tokenized URL is stored in a per-user runtime file
   with mode 0600 inside a mode 0700 directory. The file is removed on a clean
   service stop; the lock prevents a stale file from being trusted.
+- The optional tray uses the desktop's StatusNotifier D-Bus host and adds no
+  listening port. The window-open presence marker is mode 0600 in the same
+  private runtime directory and names only a PID; the plugin verifies both
+  liveness and the `dsh_desktop` command line before trusting it.
+- Desktop notification text is redacted for URLs and token-like values. The
+  window-open layer can be disabled in Desktop Integration, and the background
+  DSH plugin shows only an event label plus a workspace/session name by
+  default. The app never installs that plugin or adds a plugin-index source;
+  the index is third-party content validated only for format.
 - All external links are user-initiated navigations that leave the WebView;
   embedded remote content keeps normal WebKit web security (the app does not
   disable it).
@@ -358,5 +456,3 @@ tests.
 - Native packaging (RPM, Flatpak, AppImage).
 - Per-workspace `--cwd` selection from a native launcher/menu.
 - A real end-to-end sign-in test using a test account and browser automation.
-- Optional native notification bridge for DSH events if DSH exposes a stable
-  notification surface.

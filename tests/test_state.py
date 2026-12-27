@@ -20,7 +20,15 @@ class UiStateTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "config" / "dsh-desktop" / "state.json"
             UiState(
-                width=1280, height=800, maximized=True, zoom=1.25, setup_complete=True
+                width=1280,
+                height=800,
+                maximized=True,
+                zoom=1.25,
+                setup_complete=True,
+                tray_enabled=True,
+                close_to_tray=True,
+                start_at_login=True,
+                notifications_enabled=False,
             ).save(path)
             self.assertEqual(
                 UiState.load(path),
@@ -30,6 +38,10 @@ class UiStateTests(unittest.TestCase):
                     maximized=True,
                     zoom=1.25,
                     setup_complete=True,
+                    tray_enabled=True,
+                    close_to_tray=True,
+                    start_at_login=True,
+                    notifications_enabled=False,
                 ),
             )
             self.assertEqual(path.stat().st_mode & 0o777, 0o600)

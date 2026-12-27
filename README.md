@@ -18,16 +18,16 @@ Chromium, no browser tab.
 
 ![DeepSeek Harness Desktop running the DSH Plugins page in a native GTK window](docs/screenshot.png)
 
-> **Status:** 0.3.0, Linux only. Tested against DSH `0.3.0-rc.4` on Fedora 45
+> **Status:** 0.4.0, Linux only. Tested against DSH `0.3.0-rc.4` on Fedora 45
 > with GTK 3.24, WebKitGTK 2.54 and Firefox 162. This is an unofficial shell;
 > it is not published or endorsed by DeepSeek.
 >
-> 0.3.0 adds a first-run setup screen and terminal `--doctor` report, manages
-> the optional background host from the app, and documents how to use DSH's
-> own Remote connection from a phone. The app's managed and background hosts
-> still bind loopback only.
+> 0.4.0 adds an optional tray indicator and close-to-tray/start-minimized
+> options, native notifications for DSH-origin pages while the window is open,
+> an optional DSH background notification plugin, and a curated desktop plugin
+> index. The app's managed and background hosts still bind loopback only.
 >
-> Release notes: [0.3.0](docs/releases/v0.3.0.md).
+> Release notes: [0.4.0](docs/releases/v0.4.0.md), [0.3.0](docs/releases/v0.3.0.md).
 
 ## Why this exists
 
@@ -54,6 +54,12 @@ but replaces the browser with a single-purpose desktop window:
   without a terminal;
 - first-run setup and `--doctor` report missing prerequisites with copyable,
   distro-specific commands, without installing anything or changing DSH data.
+- an opt-in tray indicator with Open, host controls, Open Host in browser and
+  Quit; close-to-tray and start-minimized-at-login are opt-in and need the
+  tray. The window still works normally when no StatusNotifier host is available.
+- native desktop notifications: DSH-origin WebKit notifications while the
+  window is open, and an optional DSH plugin that reports completed turns,
+  failures and pending approvals when the window is hidden or closed.
 
 Measured on this machine with the same DSH Host: **451 MB** of frontend PSS for
 the desktop app versus **970 MB** for Firefox with one tab — a 53.5% reduction
@@ -68,6 +74,10 @@ before Firefox has opened any additional tabs. See [docs/memory.md](docs/memory.
 - Node.js for the `dsh` command itself
 - a working user systemd manager (`systemctl --user`) only for the optional
   background-host mode
+- optional: a StatusNotifier/AppIndicator library for the tray, and
+  `notify-send` (libnotify) for the optional background notification plugin.
+  The app and plugin still run without them; the Desktop Integration dialog
+  explains a missing tray.
 
 DSH `0.3.0-rc.4` declares Node.js `^24.22.3 || >=26.13.1`. Newer DSH releases
 may change that range; `dsh --version` and `dsh-desktop --doctor` are the
@@ -125,6 +135,7 @@ Useful variations:
 ./run.sh --port 0                      # ephemeral loopback port for this run
 ./run.sh --url 'http://127.0.0.1:3080/?token=…'   # attach, do not spawn
 ./run.sh --no-background --port 0      # ignore a background host for this launch
+./run.sh --minimized                   # start hidden in the tray (if enabled)
 ```
 
 ### First run and diagnostics
@@ -219,7 +230,9 @@ The native layer adds the things a browser would normally do for the page:
 | JS dialogs | native GTK dialogs for `alert`, `confirm` and `prompt` |
 | Clipboard/notifications | allowed only for the running DSH origin |
 | Microphone/camera | native Allow/Cancel prompt for the DSH origin |
-| Persistence | window size, maximized state and zoom, stored with mode 0600 |
+| Tray | opt-in StatusNotifier icon with Open, Restart/Stop background host, Open Host in browser and Quit; close-to-tray and start-minimized-at-login options |
+| Notifications | DSH-origin WebKit notifications become native notifications with click-to-focus; the optional DSH plugin handles background turn/failure/approval notifications |
+| Persistence | window size, maximized state, zoom, tray/close-to-tray/login and notification preferences, stored with mode 0600 |
 
 ### Keyboard shortcuts
 
@@ -389,6 +402,139 @@ on the login page as alternatives.
 The app's default remains loopback: use the guide above only when you
 explicitly want another device to reach the Host.
 
+## Tray and desktop integration
+
+The tray is opt-in. Open **menu → Desktop Integration…** and enable **Show a
+tray icon**. It uses the desktop's StatusNotifierItem host (libayatana-
+appindicator or the older AppIndicator3) and provides:
+
+- **Open** — show or focus the desktop window;
+- **Restart background host** and **Stop background host** — control the
+  managed `dsh-desktop-host.service` user unit;
+- **Open Host in browser** — hand the current tokenized Host URL to the
+  default browser;
+- **Quit** — stop the shell; an enabled background Host service keeps running.
+
+Tray availability depends on the desktop, not only on the library. KDE Plasma
+provides a StatusNotifier host; GNOME needs the **AppIndicator and
+KStatusNotifierItem Support** extension; Xfce needs a StatusNotifier tray
+plugin; Wayland sessions use the compositor's/desktop's StatusNotifier host.
+The app checks for a StatusNotifier watcher, and on a desktop without one it
+disables the tray options and explains why in **Desktop Integration**. It never
+treats the tray as guaranteed, and the window-only app remains fully usable
+without the library or the watcher.
+
+Optional tray packages (the app runs without them):
+
+```bash
+# Fedora
+sudo dnf install libayatana-appindicator-gtk3   # or libappindicator-gtk3
+# Debian / Ubuntu
+sudo apt install gir1.2-ayatanaappindicator3-0.1   # or gir1.2-appindicator3-0.1
+# Arch
+sudo pacman -S libayatana-appindicator
+# openSUSE
+sudo zypper install libayatana-appindicator3-1 typelib-1_0-AyatanaAppIndicator3-0_1
+```
+
+**Close to tray** and **Start at login, minimized to the tray** are separate
+opt-ins that are only available while the tray is active. With close-to-tray
+on, closing the window hides it; a Host that this window started keeps running
+until you choose **Quit**. With it off, closing the window quits the shell and
+a managed Host stops, while an enabled background Host service survives. The
+login option writes a per-user XDG autostart entry
+`~/.config/autostart/dev.harness.DshDesktop.desktop` whose command includes
+`--minimized`; turning it off (or turning the tray off) removes the entry.
+If the tray is unavailable at login, `--minimized` falls back to showing the
+window so the app can never become unreachable. The tray actions only touch
+the managed user unit; they never stop a Host started elsewhere. **Stop
+background host** stops the unit but leaves its at-login enablement alone;
+use the Background Host dialog to stop and disable it.
+
+## Desktop notifications
+
+There are two layers because the Python shell is not running when only the
+systemd background Host is active.
+
+### Window open
+
+When the DSH page (or a DSH client plugin) asks for a Web notification from the
+DSH origin, the shell shows a native desktop notification through GTK/GIO.
+Clicking it focuses the desktop window and triggers the page notification's
+click handler. Non-DSH origins are denied by the same origin policy as the
+other browser permissions, and notification text is redacted for URLs and
+token-like values before it reaches the desktop. This is what powers Web
+Notifications from any DSH client plugin; in DSH `0.3.0-rc.4` the Web UI itself
+does not generate session-completion notifications this way.
+
+Turn notifications for the window-open case are handled by the same page
+notification mechanism if DSH or a plugin raises them; the shell does not
+invent its own event notifications while the window is open. You can turn the
+shell layer off with **Desktop Integration → Show desktop notifications while
+the window is open**; notification permission requests are then denied as well.
+
+### Window hidden or closed
+
+For completed turns, failures and approval requests the optional
+[Desktop notifications plugin](https://github.com/CEsarABC/dsh-desktop-notifications)
+listens in the DSH Host and sends a D-Bus notification through `notify-send`.
+It is a normal DSH bundle, opt-in, and works with only the background Host
+running. The window-open shell and the plugin coordinate through a private
+per-user marker (`$XDG_RUNTIME_DIR/dsh-desktop/shell.pid`): the shell writes it
+while its window is mapped and removes it when the window hides to the tray or
+quits. The plugin suppresses its own notifications while that marker names a
+live `dsh_desktop` process, so a window hidden in the tray or closed still gets
+background notifications. A window that is merely minimized may release the
+marker too, depending on the desktop; that means the plugin may notify for a
+minimized window.
+
+The plugin shows only a fixed event label (`Turn completed`, `Turn failed`,
+`Approval needed`) and a session/workspace name. Its default
+`nameSource: workspace` uses the workspace title, then the working-directory
+basename; it never uses prompt/response text, tool arguments, approval reasons,
+error messages or tokens. `nameSource: session` opts into DSH session titles,
+which can be generated from prompts. Names are still redacted and bounded.
+There is no telemetry and no network request. Turn off the individual
+`notifyOnTurnComplete`, `notifyOnFailure` and `notifyOnApproval` fields, or
+uninstall the bundle, to opt out.
+
+The plugin needs `notify-send` from libnotify on the background Host's `PATH`
+(`libnotify` on Fedora/Arch, `libnotify-bin` on Debian/Ubuntu,
+`libnotify-tools` on openSUSE) and a notification daemon on the session bus.
+It is installed separately from the app; the app never installs DSH plugins.
+
+## Curated plugin index
+
+The desktop project publishes a small format-1 DSH plugin index at:
+
+```text
+https://cesarabc.github.io/deepseek-harness-desktop/plugin-index/index.json
+```
+
+It currently lists one reviewed bundle: **Desktop notifications**, the
+companion plugin above. Each entry names its source repository, a full
+commit-pinned Git URL, its `engines.dsh` range and its license was checked
+(the plugin is MIT). The list intentionally stays small; unreviewed or
+unmaintained plugins are not listed.
+
+To add it in DSH:
+
+1. Open **Plugins → Experimental plugins** and switch on **Custom plugin
+   indexes**.
+2. Open the **Discover** tab, choose **Add index source**, and paste the URL
+   above.
+3. Open **Desktop notifications**, choose **Install**, and confirm the source
+   (repository and commit) in the confirmation dialog.
+
+Installation still goes through DSH's normal plugin manager and asks for
+confirmation; the desktop app does not auto-install plugins or add index
+sources. **The index is third-party content**: DSH validates its format but
+not the titles, descriptions, icons or source claims, and anyone controlling
+the URL can change the entries. Add only indexes you trust and check the
+source in the install confirmation. Prefer an HTTPS index URL (plain HTTP can
+be changed on the network path); the app's own docs and this index are served
+over HTTPS.
+
 ## How it works
 
 ```
@@ -517,16 +663,30 @@ single-instance by design.
   `$XDG_RUNTIME_DIR/dsh-desktop/host.json` (mode 0600, directory 0700) and is
   removed on a clean service stop. An exclusive lock distinguishes a live
   service from a stale file after a crash.
+- The optional DSH notification plugin suppresses itself while the desktop
+  window is mapped using a private `$XDG_RUNTIME_DIR/dsh-desktop/shell.pid`
+  marker (mode 0600, directory 0700, PID and process check). Hiding the window
+  to the tray or quitting removes it.
 - DSH client plugins are served from the same DSH origin. No external
   top-level site is loaded into the app window; external `http(s)`/`mailto`
   URLs are handed to the desktop.
 - Clipboard and notification permissions are granted only for the DSH origin.
-  Microphone/camera access shows a native Allow/Cancel prompt, and
+  Window notifications can be turned off in **Desktop Integration**, which
+  also denies notification permission requests. Notification text is
+  redacted for URLs and token-like values. Microphone/camera access shows a
+  native Allow/Cancel prompt, and
   geolocation and the remaining permission types are denied. DSH's voice
   input needs system audio capture support (GStreamer/PipeWire on most
   desktops) in addition to this prompt.
 - Downloads always ask where to save. Uploads use the native chooser.
 - No telemetry is added and no analytics service is bundled.
+- The tray is optional and uses the desktop's StatusNotifier/D-Bus host; it
+  adds no listening port and runs no privileged operation. The desktop app
+  only displays a tray when a watcher is present.
+- The curated plugin index is third-party content. The app never adds index
+  sources or installs DSH plugins; DSH checks the index format and asks for
+  confirmation, but does not verify publisher claims. Add only index URLs you
+  trust.
 - State is stored at `$XDG_CONFIG_HOME/dsh-desktop/state.json` with permissions
   0600. WebKit keeps its cookie/local-storage profile under
   `$XDG_DATA_HOME/dsh-desktop`, which is why the application itself is
@@ -547,7 +707,20 @@ single-instance by design.
   externally managed Host passed with `--url`). The user service belongs to
   your login session; use `loginctl enable-linger` if it must run without an
   interactive login. Closing the window still quits the desktop shell; only the
-  background Host survives.
+  background Host survives, unless **close to tray** is enabled (tray active),
+  in which case the shell stays in the tray until **Quit**.
+- **The tray is not guaranteed by Linux desktops.** It needs a StatusNotifier
+  host: KDE Plasma provides one, GNOME needs the AppIndicator extension, and
+  Xfce needs a tray plugin. Without a watcher the app disables the tray
+  options and explains the limitation. The tray does not add a listening
+  service, and the tray menu's **Stop background host** only stops the unit
+  (use the Background Host dialog to stop and disable it).
+- **Background notifications are an optional DSH plugin.** The app never
+  installs plugins automatically. The plugin needs `notify-send` and a
+  notification daemon; without them it is a no-op. Its notifications are
+  informational and do not approve or deny anything. Session titles are
+  opt-in (`nameSource: session`); the default uses the workspace/
+  working-directory name.
 - **The background Host dialog needs a working user systemd manager.** Without
   one it explains the limitation and leaves the app usable in managed mode.
   Installing system packages and DSH is always left to you; setup only shows
@@ -592,14 +765,19 @@ src/dsh_desktop/
   host_service.py  background DSH supervisor (no GTK imports)
   service_state.py secure runtime state and lock for the background host
   service_manage.py  user-unit render/install/enable/disable/restart
+  autostart.py opt-in XDG autostart entry for tray start
+  notify.py    notification text redaction/bounds shared by the shell
+  presence.py  visible-window marker shared with the DSH plugin
+  tray.py      optional StatusNotifier/AppIndicator tray and action model
   doctor.py    GTK-free prerequisite checks, text/JSON reports and setup probes
-  state.py     window/zoom preferences
+  state.py     window/zoom/tray/notification preferences
   cli.py       command-line options
   main.py      entry point and dependency diagnostics
 tests/         unit and installer tests (hosts, service management, doctor,
-               CLI, URI policy, state)
-tools/         end-to-end UI, dialogs, setup, background host/dialog and
-               memory tests
+               tray/autostart/presence/notification text, plugin index, CLI,
+               URI policy, state)
+tools/         end-to-end UI, dialogs, setup, background host/dialog,
+               notifications, tray, plugin-index validation and memory tests
 assets/        icon, stylesheet, desktop-entry and systemd-unit templates
 ```
 
@@ -619,6 +797,8 @@ GDK_BACKEND=x11 DISPLAY=:0 PYTHONPATH=src python3 tools/native_dialogs_smoke.py
 GDK_BACKEND=x11 DISPLAY=:0 PYTHONPATH=src python3 tools/background_host_smoke.py
 GDK_BACKEND=x11 DISPLAY=:0 PYTHONPATH=src python3 tools/setup_smoke.py
 GDK_BACKEND=x11 DISPLAY=:0 PYTHONPATH=src python3 tools/background_dialog_smoke.py
+GDK_BACKEND=x11 DISPLAY=:0 PYTHONPATH=src python3 tools/notification_smoke.py
+GDK_BACKEND=x11 DISPLAY=:0 PYTHONPATH=src python3 tools/tray_smoke.py
 ```
 
 `ui_smoke.py` checks page loading, native find/zoom, in-app popups, closing a
@@ -633,15 +813,35 @@ problem, then creates a fake `dsh`, triggers Check Again, and verifies that the
 check turns green and Continue becomes available. `background_dialog_smoke.py`
 uses a fake `systemctl` with a throwaway config/runtime to drive the in-app
 Enable and Disable actions without touching the real user systemd setup.
+`notification_smoke.py` serves a tiny local page, verifies the WebKit-to-native
+notification bridge, redaction, click-to-focus, page click handoff and the
+window-open opt-out. `tray_smoke.py` starts the app hidden in the tray, drives
+the real StatusNotifier menu (Open, Open Host in browser, Restart/Stop
+background host), close-to-tray, and the autostart/tray preferences through
+the Desktop Integration dialog, all with a fake `systemctl` and throwaway
+config/runtime. The smokes use a PID-specific Gtk application ID so they run
+even when the user's desktop app is already open.
 
 Nothing in the `tools/` tests opens a browser tab: the URIs that would be
 handed to the desktop are stubbed in the UI smoke test.
 
+The curated index is checked with DSH's own format-1 parser:
+
+```bash
+node tools/validate_plugin_index.mjs docs/plugin-index/index.json
+```
+
+That uses `DSH_INSTALL_DIR` when run from a DSH shell, or needs
+`npm install --no-save --no-package-lock --ignore-scripts
+@deepseek-ai/dsh-plugin-market-index@0.3.0-rc.4` in this checkout (the CI
+workflow does the latter). The companion notification plugin lives in
+[CEsarABC/dsh-desktop-notifications](https://github.com/CEsarABC/dsh-desktop-notifications);
+its Node tests run with `npm ci && npm test` there.
+
 ## Roadmap
 
-v0.3 is implemented in 0.3.0. Planned work for v0.4 is in
-[docs/roadmap.md](docs/roadmap.md): an optional tray indicator, native
-notifications/approvals and a curated plugin index.
+v0.3 and v0.4 are implemented in 0.3.0 and 0.4.0. The "Later" items in
+[docs/roadmap.md](docs/roadmap.md) are out of scope for these releases.
 
 ## Credits and license
 

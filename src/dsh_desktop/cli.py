@@ -20,6 +20,7 @@ class Options:
     startup_timeout: float
     debug: bool
     no_background: bool
+    minimized: bool = False
     doctor: bool = False
     json: bool = False
     test_host: bool = False
@@ -89,6 +90,15 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--minimized",
+        action="store_true",
+        help=(
+            "Start with the window hidden in the tray. Has no effect when the "
+            "tray is disabled or unavailable, so the app can never become "
+            "unreachable."
+        ),
+    )
+    parser.add_argument(
         "--doctor",
         action="store_true",
         help=(
@@ -133,6 +143,7 @@ def parse_args(argv: list[str] | None = None) -> Options:
         startup_timeout=args.startup_timeout,
         debug=args.debug,
         no_background=args.no_background,
+        minimized=args.minimized,
         doctor=args.doctor,
         json=args.json,
         test_host=args.test_host,

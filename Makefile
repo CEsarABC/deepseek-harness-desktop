@@ -14,6 +14,8 @@ smoke:
 	PYTHONPATH=src $(PYTHON) tools/background_host_smoke.py
 	PYTHONPATH=src $(PYTHON) tools/setup_smoke.py
 	PYTHONPATH=src $(PYTHON) tools/background_dialog_smoke.py
+	PYTHONPATH=src $(PYTHON) tools/notification_smoke.py
+	PYTHONPATH=src $(PYTHON) tools/tray_smoke.py
 
 install:
 	./install.sh

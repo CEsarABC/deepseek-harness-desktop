@@ -20,16 +20,27 @@ gi.require_version("WebKit2", "4.1")
 
 from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk, Pango, WebKit2  # noqa: E402
 
-from . import __version__, doctor, service_manage  # noqa: E402
+from . import (  # noqa: E402
+    __version__,
+    autostart,
+    doctor,
+    notify,
+    presence,
+    service_manage,
+    tray,
+)
 from .cli import Options  # noqa: E402
 from .host import HostManager, HostSpec, redact_text, redact_url  # noqa: E402
-from .paths import ICON_PATH, STYLE_PATH  # noqa: E402
+from .paths import ICON_PATH, STYLE_PATH, TRAY_ICON_PATH  # noqa: E402
 from .service_state import active_service, effective_dsh_home  # noqa: E402
 from .state import UiState, default_state_path  # noqa: E402
 
 APP_ID = "dev.harness.DshDesktop"
 APP_TITLE = "DeepSeek Harness"
 APP_NAME = "DeepSeek Harness Desktop"
+PLUGIN_INDEX_URL = (
+    "https://cesarabc.github.io/deepseek-harness-desktop/plugin-index/index.json"
+)
 LOAD_TIMEOUT_SECONDS = 45
 HOST_MONITOR_SECONDS = 2
 
@@ -200,18 +211,30 @@ def _ask_user_media(parent: Gtk.Window | None, request: WebKit2.UserMediaPermiss
     return response == Gtk.ResponseType.OK
 
 
-def install_permissions(webview: WebKit2.WebView, base_url_getter, parent_getter) -> None:
+def install_permissions(
+    webview: WebKit2.WebView,
+    base_url_getter,
+    parent_getter,
+    *,
+    notifications_enabled_getter=lambda: True,
+) -> None:
     """Handle browser permissions for the local Harness."""
 
     def on_permission_request(view: WebKit2.WebView, request, *_args) -> bool:
         if not _is_internal_uri(view.get_uri(), base_url_getter()):
             request.deny()
             return True
-        if isinstance(
-            request,
-            (WebKit2.ClipboardPermissionRequest, WebKit2.NotificationPermissionRequest),
-        ):
+        if isinstance(request, WebKit2.ClipboardPermissionRequest):
             request.allow()
+        elif isinstance(request, WebKit2.NotificationPermissionRequest):
+            try:
+                enabled = bool(notifications_enabled_getter())
+            except Exception:
+                enabled = False
+            if enabled:
+                request.allow()
+            else:
+                request.deny()
         elif isinstance(request, WebKit2.UserMediaPermissionRequest):
             if _ask_user_media(parent_getter(), request):
                 request.allow()
@@ -222,6 +245,31 @@ def install_permissions(webview: WebKit2.WebView, base_url_getter, parent_getter
         return True
 
     webview.connect("permission-request", on_permission_request)
+
+
+def install_web_notifications(
+    webview: WebKit2.WebView,
+    *,
+    app: "HarnessApplication",
+    base_url_getter,
+    notifications_enabled_getter=lambda: True,
+) -> None:
+    """Turn DSH-origin WebKit notifications into native desktop notifications."""
+
+    def on_show_notification(view: WebKit2.WebView, notification, *_args) -> bool:
+        try:
+            enabled = bool(notifications_enabled_getter())
+        except Exception:
+            enabled = False
+        if not enabled or not _is_internal_uri(view.get_uri(), base_url_getter()):
+            return True
+        try:
+            app.show_web_notification(notification)
+        except Exception:
+            pass
+        return True
+
+    webview.connect("show-notification", on_show_notification)
 
 
 def install_script_dialogs(webview: WebKit2.WebView, parent_getter) -> None:
@@ -417,9 +465,22 @@ def install_webview_common(
     zoom: float,
     parent_getter,
     base_url_getter,
+    app: "HarnessApplication",
+    notifications_enabled_getter=lambda: True,
 ) -> None:
     install_webview_settings(webview, debug=debug, zoom=zoom)
-    install_permissions(webview, base_url_getter, parent_getter)
+    install_permissions(
+        webview,
+        base_url_getter,
+        parent_getter,
+        notifications_enabled_getter=notifications_enabled_getter,
+    )
+    install_web_notifications(
+        webview,
+        app=app,
+        base_url_getter=base_url_getter,
+        notifications_enabled_getter=notifications_enabled_getter,
+    )
     install_script_dialogs(webview, parent_getter)
     install_file_dialogs(webview, parent_getter, debug=debug)
 
@@ -480,6 +541,8 @@ class PopupWindow(Gtk.ApplicationWindow):
             zoom=zoom,
             parent_getter=lambda: self if not self._closing else self.owner,
             base_url_getter=lambda: self.base_url,
+            app=self.app,
+            notifications_enabled_getter=lambda: self.owner._state.notifications_enabled,
         )
         self.webview.connect("notify::title", self._on_title)
         self.webview.connect("decide-policy", self._on_decide_policy)
@@ -800,6 +863,227 @@ class BackgroundHostDialog(Gtk.Dialog):
         self._refresh_status()
 
 
+# --------------------------------------------------- desktop integration dialog
+class DesktopIntegrationDialog(Gtk.Dialog):
+    """Opt-in tray, tray-close, login and window-notification preferences."""
+
+    def __init__(self, window: "HarnessWindow"):
+        super().__init__(
+            title="Desktop Integration",
+            transient_for=window,
+            modal=True,
+        )
+        self._window = window
+        self._updating = False
+        self._availability = tray.tray_availability()
+        self.set_default_size(680, -1)
+        self.add_button("_Close", Gtk.ResponseType.CLOSE)
+
+        area = self.get_content_area()
+        area.set_spacing(10)
+        area.set_border_width(18)
+
+        intro = _make_label(
+            "These preferences apply to your user account. The app never installs "
+            "system packages or DSH plugins; the background notification plugin is "
+            "optional and installed separately from DSH's Discover tab.",
+            wrap=True,
+            max_chars=90,
+        )
+        area.pack_start(intro, False, False, 0)
+
+        self.tray_status_label = _make_label(
+            "", style_class="dim-label", wrap=True, max_chars=90, selectable=True
+        )
+        area.pack_start(self.tray_status_label, False, False, 0)
+
+        self.tray_check = Gtk.CheckButton(label="Show a tray icon")
+        self.tray_check.connect("toggled", self._on_tray_toggled)
+        area.pack_start(self.tray_check, False, False, 0)
+        tray_desc = _make_label(
+            "Adds Open, Restart background host, Stop background host, Open Host in "
+            "browser and Quit. KDE Plasma, Xfce with a StatusNotifier tray, and GNOME "
+            "with the AppIndicator extension can show it. The app keeps working without it.",
+            style_class="dim-label",
+            wrap=True,
+            max_chars=90,
+        )
+        tray_desc.set_margin_start(24)
+        area.pack_start(tray_desc, False, False, 0)
+
+        self.close_check = Gtk.CheckButton(
+            label="Close the window to the tray instead of quitting"
+        )
+        self.close_check.connect("toggled", self._on_close_toggled)
+        area.pack_start(self.close_check, False, False, 0)
+        close_desc = _make_label(
+            "Available only while the tray icon is active. Closing to the tray keeps "
+            "the Host this window started running until you choose Quit; an enabled "
+            "background Host service survives either way.",
+            style_class="dim-label",
+            wrap=True,
+            max_chars=90,
+        )
+        close_desc.set_margin_start(24)
+        area.pack_start(close_desc, False, False, 0)
+
+        self.start_check = Gtk.CheckButton(
+            label="Start DeepSeek Harness Desktop at login, minimized to the tray"
+        )
+        self.start_check.connect("toggled", self._on_start_toggled)
+        area.pack_start(self.start_check, False, False, 0)
+        start_desc = _make_label(
+            "Writes a per-user XDG autostart entry. Requires the tray; the background "
+            "Host service has its own separate at-login switch under Background Host.",
+            style_class="dim-label",
+            wrap=True,
+            max_chars=90,
+        )
+        start_desc.set_margin_start(24)
+        area.pack_start(start_desc, False, False, 0)
+
+        self.notify_check = Gtk.CheckButton(
+            label="Show desktop notifications while the window is open"
+        )
+        self.notify_check.connect("toggled", self._on_notify_toggled)
+        area.pack_start(self.notify_check, False, False, 0)
+        notify_desc = _make_label(
+            "DSH-origin WebKit notifications become native notifications; clicking one "
+            "focuses the app. Non-DSH origins are denied. When the window is closed, "
+            "notifications come from the optional DSH notification plugin.",
+            style_class="dim-label",
+            wrap=True,
+            max_chars=90,
+        )
+        notify_desc.set_margin_start(24)
+        area.pack_start(notify_desc, False, False, 0)
+
+        plugin_note = _make_label(
+            "For completed turns, failures and approvals with only the background Host "
+            "running, install the Desktop notifications plugin from the curated index:\n"
+            + PLUGIN_INDEX_URL,
+            style_class="dim-label",
+            wrap=True,
+            max_chars=90,
+            selectable=True,
+        )
+        area.pack_start(plugin_note, False, False, 4)
+
+        self.message_label = _make_label(
+            "", style_class="dim-label", wrap=True, max_chars=90, selectable=True
+        )
+        area.pack_start(self.message_label, False, False, 0)
+
+        self.connect("response", self._on_response)
+        self.show_all()
+        self._update()
+
+    def _on_response(self, _dialog, response: int) -> None:
+        if response == Gtk.ResponseType.CLOSE:
+            self.destroy()
+
+    def _set_message(self, text: str) -> None:
+        self.message_label.set_text(text)
+
+    def _update(self) -> None:
+        window = self._window
+        state = window._state
+        tray_active = window._tray is not None
+        backend_ready = tray_active or self._availability.available
+        self._updating = True
+        try:
+            self.tray_check.set_active(bool(state.tray_enabled))
+            self.tray_check.set_sensitive(backend_ready or state.tray_enabled)
+            self.close_check.set_active(bool(state.close_to_tray))
+            self.close_check.set_sensitive(tray_active)
+            self.start_check.set_active(bool(state.start_at_login))
+            self.start_check.set_sensitive(tray_active or state.start_at_login)
+            self.notify_check.set_active(bool(state.notifications_enabled))
+        finally:
+            self._updating = False
+        if tray_active:
+            text = f"Tray active ({window._tray.backend})."
+        elif state.tray_enabled:
+            reason = window._tray_reason or self._availability.reason or "unknown reason"
+            text = f"Tray unavailable: {reason}"
+        elif self._availability.available:
+            text = f"Tray available ({self._availability.backend})."
+        else:
+            text = f"Tray unavailable: {self._availability.reason}"
+        self.tray_status_label.set_text(text)
+
+    def _on_tray_toggled(self, _button) -> None:
+        if self._updating:
+            return
+        window = self._window
+        state = window._state
+        desired = self.tray_check.get_active()
+        state.tray_enabled = desired
+        if not desired:
+            state.close_to_tray = False
+            state.start_at_login = False
+            window._close_tray()
+            window._sync_autostart()
+            window._save_state()
+            self._set_message("Tray icon disabled.")
+            self._update()
+            return
+        ok, reason = window._sync_tray()
+        if not ok:
+            state.tray_enabled = False
+            state.close_to_tray = False
+            state.start_at_login = False
+            window._sync_autostart()
+            window._save_state()
+            self._set_message(f"Could not enable the tray: {reason}")
+        else:
+            window._save_state()
+            self._set_message("Tray icon enabled.")
+        self._update()
+
+    def _on_close_toggled(self, _button) -> None:
+        if self._updating:
+            return
+        self._window._state.close_to_tray = self.close_check.get_active()
+        self._window._save_state()
+
+    def _on_start_toggled(self, _button) -> None:
+        if self._updating:
+            return
+        window = self._window
+        state = window._state
+        desired = self.start_check.get_active()
+        if desired and window._tray is None:
+            self.start_check.set_active(False)
+            return
+        state.start_at_login = desired
+        ok, reason = window._sync_autostart()
+        if not ok:
+            state.start_at_login = not desired
+            window._sync_autostart()
+            self._set_message(f"Could not update the login entry: {reason}")
+        else:
+            self._set_message(
+                "The app will start minimized in the tray at login."
+                if desired
+                else "The app will not start at login."
+            )
+        window._save_state()
+        self._update()
+
+    def _on_notify_toggled(self, _button) -> None:
+        if self._updating:
+            return
+        enabled = self.notify_check.get_active()
+        self._window._state.notifications_enabled = enabled
+        self._window._save_state()
+        self._set_message(
+            "Desktop notifications while the window is open are enabled."
+            if enabled
+            else "Desktop notifications while the window is open are disabled."
+        )
+
+
 # --------------------------------------------------------------------- main window
 class HarnessWindow(Gtk.ApplicationWindow):
     def __init__(self, app: "HarnessApplication", options: Options):
@@ -828,6 +1112,19 @@ class HarnessWindow(Gtk.ApplicationWindow):
         self._background_dialog: BackgroundHostDialog | None = None
         self._background_busy = False
         self._switching_background = False
+        self._tray: tray.TrayIndicator | None = None
+        self._tray_reason: str | None = None
+        self._shown = False
+        self.started_minimized = False
+
+        # The autostart .desktop file is the durable source of truth for the
+        # login preference; state records it so the dialog stays in sync.
+        autostart_installed = autostart.is_autostart_installed()
+        if autostart_installed:
+            self._state.start_at_login = True
+            self._state.tray_enabled = True
+        elif self._state.start_at_login:
+            self._state.start_at_login = False
 
         self.set_title(APP_NAME)
         self.set_default_size(self._state.width, self._state.height)
@@ -842,11 +1139,17 @@ class HarnessWindow(Gtk.ApplicationWindow):
 
         self.connect("delete-event", self._on_delete_event)
         self.connect("destroy", self._on_destroy)
-        self.show_all()
+        self.connect("map", self._on_map)
+        self.connect("unmap", self._on_unmap)
+        self._sync_tray()
+        self.started_minimized = bool(self.options.minimized and self._tray is not None)
+        if not self.started_minimized:
+            self.show_all()
+            self._shown = True
         self._close_find(focus=False)
         self._show_loading("Checking prerequisites…")
 
-        if self._state.maximized:
+        if self._shown and self._state.maximized:
             self.maximize()
 
         self._monitor_id = GLib.timeout_add_seconds(HOST_MONITOR_SECONDS, self._monitor_host)
@@ -870,6 +1173,7 @@ class HarnessWindow(Gtk.ApplicationWindow):
         self._add_action("fullscreen", self._action_fullscreen)
         self._open_browser_action = self._add_action("open-browser", self._action_open_browser)
         self._add_action("background-host", self._show_background_host)
+        self._add_action("desktop-integration", self._show_desktop_integration)
         self._add_action("host-details", self._show_host_details)
         self._add_action("about", self._show_about)
 
@@ -886,6 +1190,7 @@ class HarnessWindow(Gtk.ApplicationWindow):
         section = Gio.Menu()
         section.append("Open Host in _Browser", "win.open-browser")
         section.append("_Background Host…", "win.background-host")
+        section.append("_Desktop Integration…", "win.desktop-integration")
         section.append("Host _Details…", "win.host-details")
         menu.append_section(None, section)
         section = Gio.Menu()
@@ -979,6 +1284,8 @@ class HarnessWindow(Gtk.ApplicationWindow):
             zoom=self._zoom,
             parent_getter=lambda: self,
             base_url_getter=lambda: self._host_url,
+            app=self.app,
+            notifications_enabled_getter=lambda: self._state.notifications_enabled,
         )
         self.webview.connect("load-changed", self._on_load_changed)
         self.webview.connect("load-failed", self._on_load_failed)
@@ -1893,12 +2200,73 @@ class HarnessWindow(Gtk.ApplicationWindow):
         if focus and self.stack.get_visible_child_name() == "web":
             self.webview.grab_focus()
 
+    # ---------------------------------------------------------- desktop integration
+    def _sync_tray(self) -> tuple[bool, str | None]:
+        if not self._state.tray_enabled:
+            self._close_tray()
+            return True, None
+        if self._tray is not None:
+            return True, None
+        indicator, reason = tray.create_tray_indicator(TRAY_ICON_PATH, self.app)
+        if indicator is None:
+            self._tray_reason = reason
+            return False, reason
+        self._tray = indicator
+        self._tray_reason = None
+        return True, None
+
+    def _close_tray(self) -> None:
+        if self._tray is not None:
+            self._tray.close()
+            self._tray = None
+
+    def _sync_autostart(self) -> tuple[bool, str | None]:
+        try:
+            if self._state.start_at_login:
+                autostart.install_autostart()
+            else:
+                autostart.remove_autostart()
+        except (OSError, ValueError) as exc:
+            return False, str(exc)
+        return True, None
+
+    def _refresh_background_dialog(self) -> None:
+        dialog = self._background_dialog
+        if dialog is not None and not dialog.closed:
+            try:
+                dialog._refresh_status()
+            except Exception:
+                pass
+
+    def present_window(self) -> None:
+        if self._closing:
+            return
+        if not self._shown:
+            self.show_all()
+            self._shown = True
+            if self._state.maximized:
+                self.maximize()
+        self.present()
+
+    def _on_map(self, *_args) -> None:
+        presence.write_shell_presence()
+
+    def _on_unmap(self, *_args) -> None:
+        presence.clear_shell_presence()
+
     # ------------------------------------------------------------------- dialogs
     def _show_background_host(self) -> None:
         if self._background_dialog is not None:
             self._background_dialog.present()
             return
         self._background_dialog = BackgroundHostDialog(self)
+
+    def _show_desktop_integration(self) -> None:
+        dialog = DesktopIntegrationDialog(self)
+        try:
+            dialog.run()
+        finally:
+            dialog.destroy()
 
     def _background_host_dialog_destroyed(self, dialog) -> None:
         if self._background_dialog is dialog:
@@ -2060,7 +2428,7 @@ class HarnessWindow(Gtk.ApplicationWindow):
     def _save_state(self) -> None:
         width, height = self._state.width, self._state.height
         maximized = self._state.maximized
-        if not self._destroyed:
+        if self._shown and not self._destroyed:
             maximized = self.is_maximized()
             gdk_window = self.get_window()
             fullscreen = bool(
@@ -2078,11 +2446,21 @@ class HarnessWindow(Gtk.ApplicationWindow):
                 maximized=maximized,
                 zoom=self._zoom,
                 setup_complete=self._state.setup_complete,
+                tray_enabled=self._state.tray_enabled,
+                close_to_tray=self._state.close_to_tray,
+                start_at_login=self._state.start_at_login,
+                notifications_enabled=self._state.notifications_enabled,
             ).save(self._state_path)
         except OSError:
             pass
 
     def _on_delete_event(self, *_args):
+        if self._tray is not None and self._state.close_to_tray:
+            self._save_state()
+            self._close_popups()
+            self._close_background_dialog()
+            self.hide()
+            return True
         self._closing = True
         self._save_state()
         self._close_popups()
@@ -2094,6 +2472,8 @@ class HarnessWindow(Gtk.ApplicationWindow):
         self._destroyed = True
         self._close_popups()
         self._close_background_dialog()
+        self._close_tray()
+        presence.clear_shell_presence()
 
     def cleanup(self) -> None:
         if self._cleaned:
@@ -2112,6 +2492,8 @@ class HarnessWindow(Gtk.ApplicationWindow):
                 self._find_timeout_id = 0
             self._close_popups()
             self._close_background_dialog()
+            self._close_tray()
+            presence.clear_shell_presence()
             if self._host is not None:
                 self._host.stop()
                 if self.options.debug:
@@ -2126,6 +2508,8 @@ class HarnessApplication(Gtk.Application):
         self.window: HarnessWindow | None = None
         self._window_destroyed = False
         self._signal_sources: list[int] = []
+        self._web_notifications: dict[str, object] = {}
+        self._web_notification_sequence = 0
 
     # --------------------------------------------------------------- lifecycle
     def do_startup(self) -> None:
@@ -2154,6 +2538,34 @@ class HarnessApplication(Gtk.Application):
         quit_action.connect("activate", lambda *_args: self.quit())
         self.add_action(quit_action)
 
+        present_action = Gio.SimpleAction.new("present", None)
+        present_action.connect("activate", lambda *_args: self._present_window())
+        self.add_action(present_action)
+
+        open_browser_action = Gio.SimpleAction.new("open-host-browser", None)
+        open_browser_action.connect(
+            "activate", lambda *_args: self._on_open_host_browser_action()
+        )
+        self.add_action(open_browser_action)
+
+        restart_action = Gio.SimpleAction.new("restart-background-host", None)
+        restart_action.connect(
+            "activate", lambda *_args: self._start_tray_host_action("restart")
+        )
+        self.add_action(restart_action)
+
+        stop_action = Gio.SimpleAction.new("stop-background-host", None)
+        stop_action.connect(
+            "activate", lambda *_args: self._start_tray_host_action("stop")
+        )
+        self.add_action(stop_action)
+
+        click_action = Gio.SimpleAction.new(
+            "notification-click", GLib.VariantType.new("s")
+        )
+        click_action.connect("activate", self._on_notification_click)
+        self.add_action(click_action)
+
         for signum in (2, 15):  # SIGINT, SIGTERM
             try:
                 source_id = GLib.unix_signal_add(GLib.PRIORITY_HIGH, signum, self._on_unix_signal)
@@ -2166,12 +2578,146 @@ class HarnessApplication(Gtk.Application):
         self.quit()
         return True
 
+    # --------------------------------------------------------- tray/notification actions
+    def _present_window(self) -> None:
+        if self.window is not None and not self._window_destroyed:
+            self.window.present_window()
+        else:
+            self.activate()
+
+    def _on_open_host_browser_action(self) -> None:
+        window = self.window
+        if window is None or self._window_destroyed or not window._host_url:
+            self._notify_desktop(
+                "dsh-open-host",
+                "Host is not available",
+                "The desktop app has not published a Web address yet.",
+            )
+            return
+        window._action_open_browser()
+
+    def _start_tray_host_action(self, action: str) -> None:
+        def worker() -> None:
+            result = None
+            error = None
+            try:
+                if action == "restart":
+                    result = service_manage.restart_service()
+                else:
+                    result = service_manage.stop_service()
+            except Exception as exc:
+                error = str(exc)
+            GLib.idle_add(self._tray_host_action_done, action, result, error)
+
+        threading.Thread(
+            target=worker, name=f"dsh-tray-{action}", daemon=True
+        ).start()
+
+    def _tray_host_action_done(self, action, result, error):
+        if self.window is not None and not self._window_destroyed:
+            self.window._refresh_background_dialog()
+        if result is not None:
+            title = "Background host" if result.ok else "Background host action failed"
+            body = result.message
+        else:
+            title = "Background host action failed"
+            body = error or "The operation did not complete."
+        self._notify_desktop("dsh-background-action", title, body)
+        return False
+
+    def _notification_icon(self):
+        try:
+            return Gio.FileIcon.new(Gio.File.new_for_path(str(ICON_PATH)))
+        except Exception:
+            return None
+
+    def _notify_desktop(
+        self,
+        identifier: str,
+        title: str,
+        body: str,
+        *,
+        focus: bool = True,
+    ) -> None:
+        clean_title, clean_body = notify.notification_payload(title, body)
+        notification = Gio.Notification.new(clean_title)
+        if clean_body:
+            notification.set_body(clean_body)
+        icon = self._notification_icon()
+        if icon is not None:
+            try:
+                notification.set_icon(icon)
+            except Exception:
+                pass
+        if focus:
+            try:
+                notification.set_default_action("app.present")
+            except Exception:
+                pass
+        try:
+            self.send_notification(identifier, notification)
+        except Exception:
+            pass
+
+    def show_web_notification(self, notification) -> None:
+        self._web_notification_sequence += 1
+        key = f"dsh-web-{self._web_notification_sequence}"
+        self._web_notifications[key] = notification
+        while len(self._web_notifications) > 32:
+            self._web_notifications.pop(next(iter(self._web_notifications)))
+        title = ""
+        body = ""
+        try:
+            title = notification.get_title() or ""
+            body = notification.get_body() or ""
+        except Exception:
+            pass
+        clean_title, clean_body = notify.notification_payload(title, body)
+        native = Gio.Notification.new(clean_title)
+        if clean_body:
+            native.set_body(clean_body)
+        icon = self._notification_icon()
+        if icon is not None:
+            try:
+                native.set_icon(icon)
+            except Exception:
+                pass
+        try:
+            native.set_default_action_and_target(
+                "app.notification-click", GLib.Variant("s", key)
+            )
+        except Exception:
+            try:
+                native.set_default_action("app.present")
+            except Exception:
+                pass
+        try:
+            self.send_notification(key, native)
+        except Exception:
+            self._web_notifications.pop(key, None)
+
+    def _on_notification_click(self, _action, parameter) -> None:
+        try:
+            key = parameter.get_string()
+        except Exception:
+            key = ""
+        notification = self._web_notifications.pop(key, None)
+        self._present_window()
+        if notification is not None:
+            try:
+                notification.clicked()
+            except Exception:
+                pass
+
     def do_activate(self) -> None:
         if self.window is None or self._window_destroyed:
             self._window_destroyed = False
             self.window = HarnessWindow(self, self.options)
             self.window.connect("destroy", self._on_window_destroyed)
-        self.window.present()
+            if not self.window.started_minimized:
+                self.window.present_window()
+            return
+        self.window.present_window()
 
     def _on_window_destroyed(self, *_args) -> None:
         self._window_destroyed = True
@@ -2188,6 +2734,7 @@ class HarnessApplication(Gtk.Application):
                 self.window.cleanup()
                 self.window = None
         finally:
+            presence.clear_shell_presence()
             Gtk.Application.do_shutdown(self)
 
 
