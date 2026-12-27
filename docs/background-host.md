@@ -157,7 +157,9 @@ special setups. The installer and service read the same override.
 - The optional **Desktop notifications** DSH plugin can send completed-turn,
   failure and approval notifications from this background Host even while the
   desktop shell is closed. It is a separate DSH bundle and is not installed by
-  the app.
+  the app. If the desktop app is running hidden in the tray, the same
+  notification also lights the tray attention badge until the window opens;
+  if the app is fully closed, only the desktop notification is shown.
 - `./uninstall.sh` stops and disables the unit if present, removes the unit and
   app files, and removes the token state file. It does not remove DSH
   profiles, settings, or WebKit's app profile.

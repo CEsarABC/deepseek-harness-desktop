@@ -22,6 +22,7 @@ from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk, Pango, WebKit2  # noqa
 
 from . import (  # noqa: E402
     __version__,
+    attention,
     autostart,
     doctor,
     notify,
@@ -31,7 +32,12 @@ from . import (  # noqa: E402
 )
 from .cli import Options  # noqa: E402
 from .host import HostManager, HostSpec, redact_text, redact_url  # noqa: E402
-from .paths import ICON_PATH, STYLE_PATH, TRAY_ICON_PATH  # noqa: E402
+from .paths import (  # noqa: E402
+    ICON_PATH,
+    STYLE_PATH,
+    TRAY_ICON_ATTENTION_PATH,
+    TRAY_ICON_PATH,
+)
 from .service_state import active_service, effective_dsh_home  # noqa: E402
 from .state import UiState, default_state_path  # noqa: E402
 
@@ -949,8 +955,9 @@ class DesktopIntegrationDialog(Gtk.Dialog):
         area.pack_start(self.notify_check, False, False, 0)
         notify_desc = _make_label(
             "DSH-origin WebKit notifications become native notifications; clicking one "
-            "focuses the app. Non-DSH origins are denied. When the window is closed, "
-            "notifications come from the optional DSH notification plugin.",
+            "focuses the app. Non-DSH origins are denied. When the window is hidden, "
+            "notifications come from the optional DSH notification plugin and light "
+            "the tray badge until you open the window.",
             style_class="dim-label",
             wrap=True,
             max_chars=90,
@@ -1141,6 +1148,7 @@ class HarnessWindow(Gtk.ApplicationWindow):
         self.connect("destroy", self._on_destroy)
         self.connect("map", self._on_map)
         self.connect("unmap", self._on_unmap)
+        presence.write_app_presence()
         self._sync_tray()
         self.started_minimized = bool(self.options.minimized and self._tray is not None)
         if not self.started_minimized:
@@ -1773,6 +1781,7 @@ class HarnessWindow(Gtk.ApplicationWindow):
     def _monitor_host(self):
         if self._closing:
             return False
+        self._update_tray_attention()
         if self._switching_background:
             return True
         if self._background_service and not self._starting:
@@ -2207,7 +2216,9 @@ class HarnessWindow(Gtk.ApplicationWindow):
             return True, None
         if self._tray is not None:
             return True, None
-        indicator, reason = tray.create_tray_indicator(TRAY_ICON_PATH, self.app)
+        indicator, reason = tray.create_tray_indicator(
+            TRAY_ICON_PATH, self.app, TRAY_ICON_ATTENTION_PATH
+        )
         if indicator is None:
             self._tray_reason = reason
             return False, reason
@@ -2219,6 +2230,16 @@ class HarnessWindow(Gtk.ApplicationWindow):
         if self._tray is not None:
             self._tray.close()
             self._tray = None
+
+    def _update_tray_attention(self) -> None:
+        indicator = self._tray
+        if indicator is None:
+            return
+        if self.get_visible():
+            attention.clear_attention()
+            indicator.set_attention(False)
+            return
+        indicator.set_attention(attention.has_attention())
 
     def _sync_autostart(self) -> tuple[bool, str | None]:
         try:
@@ -2250,6 +2271,9 @@ class HarnessWindow(Gtk.ApplicationWindow):
 
     def _on_map(self, *_args) -> None:
         presence.write_shell_presence()
+        attention.clear_attention()
+        if self._tray is not None:
+            self._tray.set_attention(False)
 
     def _on_unmap(self, *_args) -> None:
         presence.clear_shell_presence()
@@ -2474,6 +2498,8 @@ class HarnessWindow(Gtk.ApplicationWindow):
         self._close_background_dialog()
         self._close_tray()
         presence.clear_shell_presence()
+        presence.clear_app_presence()
+        attention.clear_attention()
 
     def cleanup(self) -> None:
         if self._cleaned:
@@ -2494,6 +2520,8 @@ class HarnessWindow(Gtk.ApplicationWindow):
             self._close_background_dialog()
             self._close_tray()
             presence.clear_shell_presence()
+            presence.clear_app_presence()
+            attention.clear_attention()
             if self._host is not None:
                 self._host.stop()
                 if self.options.debug:
@@ -2695,6 +2723,14 @@ class HarnessApplication(Gtk.Application):
             self.send_notification(key, native)
         except Exception:
             self._web_notifications.pop(key, None)
+        else:
+            window = self.window
+            if (
+                window is not None
+                and not self._window_destroyed
+                and not window.get_visible()
+            ):
+                attention.mark_attention()
 
     def _on_notification_click(self, _action, parameter) -> None:
         try:
@@ -2735,6 +2771,8 @@ class HarnessApplication(Gtk.Application):
                 self.window = None
         finally:
             presence.clear_shell_presence()
+            presence.clear_app_presence()
+            attention.clear_attention()
             Gtk.Application.do_shutdown(self)
 
 

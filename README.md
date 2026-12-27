@@ -18,16 +18,21 @@ Chromium, no browser tab.
 
 ![DeepSeek Harness Desktop running the DSH Plugins page in a native GTK window](docs/screenshot.png)
 
-> **Status:** 0.4.0, Linux only. Tested against DSH `0.3.0-rc.4` on Fedora 45
+> **Status:** 0.4.1, Linux only. Tested against DSH `0.3.0-rc.4` on Fedora 45
 > with GTK 3.24, WebKitGTK 2.54 and Firefox 162. This is an unofficial shell;
 > it is not published or endorsed by DeepSeek.
+>
+> 0.4.1 adds a sticky attention badge to the tray icon: when a background
+> notification arrives while the desktop window is hidden, the tray icon
+> changes until you open the window. See **Tray attention** below.
 >
 > 0.4.0 adds an optional tray indicator and close-to-tray/start-minimized
 > options, native notifications for DSH-origin pages while the window is open,
 > an optional DSH background notification plugin, and a curated desktop plugin
 > index. The app's managed and background hosts still bind loopback only.
 >
-> Release notes: [0.4.0](docs/releases/v0.4.0.md), [0.3.0](docs/releases/v0.3.0.md).
+> Release notes: [0.4.1](docs/releases/v0.4.1.md),
+> [0.4.0](docs/releases/v0.4.0.md), [0.3.0](docs/releases/v0.3.0.md).
 
 ## Why this exists
 
@@ -451,6 +456,23 @@ the managed user unit; they never stop a Host started elsewhere. **Stop
 background host** stops the unit but leaves its at-login enablement alone;
 use the Background Host dialog to stop and disable it.
 
+### Tray attention
+
+When the background notification plugin shows **Turn completed**, **Turn
+failed** or **Approval needed** while the desktop window is hidden, it also
+asks a running desktop app to light its tray icon. The icon switches to a
+badged (orange-dot) version and stays that way until you open the window.
+The marker is a content-free flag in the private runtime directory
+(`$XDG_RUNTIME_DIR/dsh-desktop/attention`). The desktop app only accepts it
+while the plugin confirms that the app is still running.
+
+This needs the desktop app process to be alive, which is exactly the case
+with close-to-tray (or with a window hidden to the tray). If the app is fully
+closed and only the background Host service runs, there is no tray icon to
+change; the normal desktop notification still appears. The badge clears as
+soon as the window becomes visible. A WebKit notification delivered while the
+window is hidden also lights the tray icon in the same way.
+
 ## Desktop notifications
 
 There are two layers because the Python shell is not running when only the
@@ -472,6 +494,8 @@ notification mechanism if DSH or a plugin raises them; the shell does not
 invent its own event notifications while the window is open. You can turn the
 shell layer off with **Desktop Integration → Show desktop notifications while
 the window is open**; notification permission requests are then denied as well.
+If such a notification arrives while the window is hidden, the shell also sets
+the tray attention marker; the badge clears when the window becomes visible.
 
 ### Window hidden or closed
 
@@ -487,6 +511,11 @@ live `dsh_desktop` process, so a window hidden in the tray or closed still gets
 background notifications. A window that is merely minimized may release the
 marker too, depending on the desktop; that means the plugin may notify for a
 minimized window.
+
+The plugin also uses a second private marker, `app.pid`, to tell whether the
+desktop app has a tray icon to update. When it notifies while that app is
+running, it writes the `attention` flag described in **Tray attention**. The
+desktop app removes the flag when the window becomes visible and on shutdown.
 
 The plugin shows only a fixed event label (`Turn completed`, `Turn failed`,
 `Approval needed`) and a session/workspace name. Its default
@@ -667,6 +696,10 @@ single-instance by design.
   window is mapped using a private `$XDG_RUNTIME_DIR/dsh-desktop/shell.pid`
   marker (mode 0600, directory 0700, PID and process check). Hiding the window
   to the tray or quitting removes it.
+- The same plugin checks an `app.pid` marker (mode 0600) to know whether a tray
+  icon exists, and writes the content-free `attention` flag (mode 0600) after
+  notifying. The shell watches that flag and removes it when the window becomes
+  visible; it never contains notification text.
 - DSH client plugins are served from the same DSH origin. No external
   top-level site is loaded into the app window; external `http(s)`/`mailto`
   URLs are handed to the desktop.
@@ -721,6 +754,10 @@ single-instance by design.
   informational and do not approve or deny anything. Session titles are
   opt-in (`nameSource: session`); the default uses the workspace/
   working-directory name.
+- **The tray attention badge follows the desktop app.** With close-to-tray it
+  stays visible while the shell runs in the tray. If the app is fully closed,
+  only the background Host runs and there is no tray icon to badge; the normal
+  desktop notification is the only indication.
 - **The background Host dialog needs a working user systemd manager.** Without
   one it explains the limitation and leaves the app usable in managed mode.
   Installing system packages and DSH is always left to you; setup only shows
@@ -767,7 +804,8 @@ src/dsh_desktop/
   service_manage.py  user-unit render/install/enable/disable/restart
   autostart.py opt-in XDG autostart entry for tray start
   notify.py    notification text redaction/bounds shared by the shell
-  presence.py  visible-window marker shared with the DSH plugin
+  attention.py content-free tray-attention marker shared with the plugin
+  presence.py  app-lifetime and visible-window markers shared with the plugin
   tray.py      optional StatusNotifier/AppIndicator tray and action model
   doctor.py    GTK-free prerequisite checks, text/JSON reports and setup probes
   state.py     window/zoom/tray/notification preferences
@@ -814,13 +852,14 @@ check turns green and Continue becomes available. `background_dialog_smoke.py`
 uses a fake `systemctl` with a throwaway config/runtime to drive the in-app
 Enable and Disable actions without touching the real user systemd setup.
 `notification_smoke.py` serves a tiny local page, verifies the WebKit-to-native
-notification bridge, redaction, click-to-focus, page click handoff and the
-window-open opt-out. `tray_smoke.py` starts the app hidden in the tray, drives
-the real StatusNotifier menu (Open, Open Host in browser, Restart/Stop
-background host), close-to-tray, and the autostart/tray preferences through
-the Desktop Integration dialog, all with a fake `systemctl` and throwaway
-config/runtime. The smokes use a PID-specific Gtk application ID so they run
-even when the user's desktop app is already open.
+notification bridge, redaction, click-to-focus, page click handoff, the
+hidden-window attention marker and the window-open opt-out. `tray_smoke.py`
+starts the app hidden in the tray, drives the real StatusNotifier menu (Open,
+Open Host in browser, Restart/Stop background host), the attention icon and
+its clearing on open, close-to-tray, and the autostart/tray preferences
+through the Desktop Integration dialog, all with a fake `systemctl` and
+throwaway config/runtime. The smokes use a PID-specific Gtk application ID so
+they run even when the user's desktop app is already open.
 
 Nothing in the `tools/` tests opens a browser tab: the URIs that would be
 handed to the desktop are stubbed in the UI smoke test.

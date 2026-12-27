@@ -39,6 +39,27 @@ class TrayIndicator:
     module: object
     backend: str
     menu: object
+    icon_path: str | Path
+    attention_icon_path: str | Path
+    attention: bool = False
+
+    def set_attention(self, attention: bool) -> None:
+        """Switch between the normal and attention tray icons."""
+
+        desired = bool(attention)
+        if self.attention == desired:
+            return
+        self.attention = desired
+        icon = self.attention_icon_path if desired else self.icon_path
+        title = "DeepSeek Harness — new activity" if desired else "DeepSeek Harness"
+        try:
+            self.indicator.set_icon_full(str(icon), title)
+        except Exception:
+            pass
+        try:
+            self.indicator.set_title(title)
+        except Exception:
+            pass
 
     def close(self) -> None:
         try:
@@ -156,7 +177,9 @@ def build_menu(application) -> object:
 
 
 def create_tray_indicator(
-    icon_path: str | Path, application
+    icon_path: str | Path,
+    application,
+    attention_icon_path: str | Path | None = None,
 ) -> tuple[TrayIndicator | None, str | None]:
     availability = tray_availability()
     if not availability.available:
@@ -186,6 +209,8 @@ def create_tray_indicator(
             module=module,
             backend=backend,
             menu=menu,
+            icon_path=icon_path,
+            attention_icon_path=attention_icon_path or icon_path,
         ),
         None,
     )

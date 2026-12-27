@@ -50,6 +50,17 @@ class PresenceTests(unittest.TestCase):
             path = presence.write_shell_presence(77)
         self.assertIsNotNone(path)
 
+    def test_app_presence_uses_a_separate_marker(self):
+        path = presence.write_app_presence(87)
+        self.assertEqual(path, self.runtime / "app.pid")
+        assert path is not None
+        self.assertEqual(path.read_text(encoding="utf-8"), "87\n")
+        self.assertFalse(presence.shell_presence_path().exists())
+        presence.clear_app_presence(1)
+        self.assertTrue(path.exists())
+        presence.clear_app_presence(87)
+        self.assertFalse(path.exists())
+
 
 if __name__ == "__main__":
     unittest.main()
