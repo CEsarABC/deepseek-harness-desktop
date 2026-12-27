@@ -1,7 +1,7 @@
 # Roadmap
 
-Status: v0.3 and v0.4 released (0.3.0 and 0.4.0); 0.4.1 and 0.4.2 follow-ups
-released · current release: v0.4.2 ·
+Status: v0.3 and v0.4 released (0.3.0 and 0.4.0); 0.4.1–0.4.3 follow-ups
+released · current release: v0.4.3 ·
 last updated: 2026-12-27
 
 DeepSeek Harness Desktop is a native Linux shell for DeepSeek Harness. This
@@ -324,6 +324,9 @@ installs; entries have licenses checked; docs explain the trust caveats.
 - Post-release 0.4.2 simplifies the tray icon to a borderless monochrome fish:
   white normally, orange while attention is pending. It changes no notification
   or plugin behaviour.
+- Post-release 0.4.3 isolates the graphical smoke tools from a concurrently
+  running desktop app by giving them a throwaway runtime directory. This
+  prevents tests from replacing or deleting the live app's marker files.
 
 ## Open questions
 

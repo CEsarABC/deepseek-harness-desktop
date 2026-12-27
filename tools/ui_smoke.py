@@ -38,13 +38,21 @@ class UiSmoke:
     def __init__(self) -> None:
         self.tmp = tempfile.TemporaryDirectory(prefix="dsh-ui-smoke-")
         config_home = Path(self.tmp.name) / "config"
+        runtime = Path(self.tmp.name) / "runtime"
+        runtime.mkdir()
         state_dir = config_home / "dsh-desktop"
         state_dir.mkdir(parents=True)
         (state_dir / "state.json").write_text(
             json.dumps({"setup_complete": True}) + "\n", encoding="utf-8"
         )
         self.original_config_home = os.environ.get("XDG_CONFIG_HOME")
+        self.original_runtime_env = {
+            key: os.environ.get(key)
+            for key in ("XDG_RUNTIME_DIR", "DSH_DESKTOP_RUNTIME_DIR")
+        }
         os.environ["XDG_CONFIG_HOME"] = str(config_home)
+        os.environ["XDG_RUNTIME_DIR"] = str(runtime)
+        os.environ["DSH_DESKTOP_RUNTIME_DIR"] = str(runtime)
         # Keep this smoke independent from a desktop app that may already be
         # running for the user (single-instance Gtk.Application otherwise
         # forwards the launch and exits immediately).
@@ -117,6 +125,11 @@ class UiSmoke:
             os.environ.pop("XDG_CONFIG_HOME", None)
         else:
             os.environ["XDG_CONFIG_HOME"] = self.original_config_home
+        for key, value in self.original_runtime_env.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
         self.tmp.cleanup()
         self._check_finished()
         if self.failed or code != 0:

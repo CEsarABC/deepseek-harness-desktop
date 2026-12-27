@@ -117,7 +117,7 @@ class InstallScriptTests(unittest.TestCase):
             timeout=15,
         )
         self.assertEqual(version.returncode, 0, version.stderr)
-        self.assertIn("dsh-desktop 0.4.2", version.stdout)
+        self.assertIn("dsh-desktop 0.4.3", version.stdout)
 
         uninstall = subprocess.run(
             [str(ROOT / "uninstall.sh")],
