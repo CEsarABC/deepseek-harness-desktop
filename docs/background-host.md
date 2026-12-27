@@ -56,8 +56,9 @@ reports the situation instead. If a Host from another terminal or browser tab
 is using 3088, stop that one separately and try again.
 
 Install without `--with-service` (or do not enable the unit) if you prefer the
-window-owned Host, which stops when the window closes. If a unit was previously
-enabled, disable it to return to managed mode:
+window-owned Host, which stops when the window closes (or, when close-to-tray is
+enabled, when the app quits). If a unit was previously enabled, disable it to
+return to managed mode:
 
 ```bash
 systemctl --user disable --now dsh-desktop-host.service
@@ -147,10 +148,16 @@ special setups. The installer and service read the same override.
   (subject to the usual user-session caveats).
 - A normal Linux desktop with a working `systemctl --user` is required for the
   unit integration. The core app still works without systemd in managed mode.
-- The v0.3 app has no GUI autostart or tray. Closing the window quits the
-  desktop shell; only the background Host service survives. Use
+- The v0.4 tray, close-to-tray and start-minimized-at-login options are opt-in
+  and need a StatusNotifier tray host; see the README's **Tray and desktop
+  integration** section. Without close-to-tray, closing the window quits the
+  desktop shell and only the background Host service survives. Use
   `loginctl enable-linger "$USER"` if the service must run without an
   interactive login.
+- The optional **Desktop notifications** DSH plugin can send completed-turn,
+  failure and approval notifications from this background Host even while the
+  desktop shell is closed. It is a separate DSH bundle and is not installed by
+  the app.
 - `./uninstall.sh` stops and disables the unit if present, removes the unit and
   app files, and removes the token state file. It does not remove DSH
   profiles, settings, or WebKit's app profile.

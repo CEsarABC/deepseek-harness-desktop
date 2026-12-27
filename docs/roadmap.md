@@ -1,11 +1,11 @@
 # Roadmap
 
-Status: v0.3 released in 0.3.0; v0.4 planned · current release: v0.3.0 ·
-last updated: 2026-12-26
+Status: v0.3 and v0.4 released (0.3.0 and 0.4.0) · current release: v0.4.0 ·
+last updated: 2026-12-27
 
 DeepSeek Harness Desktop is a native Linux shell for DeepSeek Harness. This
-roadmap covers the next two releases, **v0.3** and **v0.4**. Anything under
-"Later" is deliberately out of scope for those releases.
+roadmap covered releases **v0.3** and **v0.4**, both now implemented. Anything
+under "Later" remains deliberately out of scope for those releases.
 
 ## Principles
 
@@ -286,11 +286,45 @@ installs; entries have licenses checked; docs explain the trust caveats.
   `libwebkit2gtk-4_1-0`, `typelib-1_0-Gtk-3_0` and
   `typelib-1_0-WebKit2-4_1`.
 
+## Decisions taken in v0.4
+
+- The notification plugin lives in the separate repository
+  [CEsarABC/dsh-desktop-notifications](https://github.com/CEsarABC/dsh-desktop-notifications)
+  as the package `@cesarabc/dsh-desktop-notifications`. It is a plain-JS DSH
+  Host bundle (no build step) using `session/event` `turn/end` and the
+  `approval/request` waterfall. The curated index installs it from a
+  commit-pinned Git source; npm publishing can follow when publishing access
+  is set up.
+- Background notifications show a fixed event label and a workspace/session
+  name only. The default `nameSource` is `workspace`; session titles are an
+  explicit opt-in because DSH can generate them from prompts. Prompts,
+  responses, tool arguments, approval reasons, error text and tokens are never
+  included.
+- The tray uses libayatana-appindicator or the older AppIndicator3 and is
+  offered only when a StatusNotifier watcher is present. It adds no mandatory
+  runtime dependency, and the window-only app still works without it. GNOME
+  needs the AppIndicator extension. Close-to-tray and start-minimized-at-login
+  are opt-in; `--minimized` falls back to showing the window when no tray
+  exists. The login entry is a per-user XDG autostart file.
+- Window-open WebKit notifications map to `Gio.Notification` with
+  click-to-focus and a Desktop Integration opt-out. The shell writes its
+  private `shell.pid` marker only while its window is mapped; hiding to the
+  tray or closing releases the marker so the background plugin takes over.
+- The curated format-1 index is published on GitHub Pages from this
+  repository's `main` branch `/docs/plugin-index` path and is validated with
+  DSH's own `@deepseek-ai/dsh-plugin-market-index` parser in CI. It lists only
+  the reviewed notification plugin; the app never installs plugins or adds
+  index sources.
+- Version bumps remain per release: v0.3.0 and v0.4.0.
+
 ## Open questions
 
 1. Where should the notification plugin live (separate repo vs a directory here),
-   and which DSH events/API does the first version use?
-2. Tray backend and optional dependency policy across future packaging.
+   and which DSH events/API does the first version use? Resolved in 0.4.0:
+   separate repository, `session/event` `turn/end` and `approval/request`.
+2. Tray backend and optional dependency policy across future packaging. Resolved
+   in 0.4.0: optional StatusNotifier/AppIndicator only when a watcher exists;
+   no mandatory dependency; close-to-tray and start-minimized opt-in.
 3. Should the app ever install `dsh`/Node for the user, or only show copyable
    commands? Resolved in 0.3.0: commands only; the app never installs packages
    or `dsh`/Node.
@@ -300,7 +334,10 @@ installs; entries have licenses checked; docs explain the trust caveats.
    the setup page's Continue starts the normal Host.
 5. GUI autostart semantics: start visible, minimized, or Host-service only until
    the tray exists? Resolved in 0.3.0: no GUI autostart; enabling the user unit
-   is the only login behavior. Tray/minimized stays in v0.4.
+   is the only login behavior. v0.4.0 then added opt-in tray, close-to-tray
+   and start-minimized-at-login (with `--minimized`).
 6. Index hosting (GitHub Pages vs release URL) and who reviews community entries.
+   Resolved in 0.4.0: GitHub Pages on this repository; maintainer review; a
+   commit-pinned Git source for the first entry.
 7. Version bumps: v0.3.0 and v0.4.0 as planned, or one release if timelines merge?
-   v0.3.0 is released; v0.4.0 remains the planned next release.
+   Resolved: v0.3.0 and v0.4.0 are both released.
