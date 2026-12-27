@@ -354,7 +354,7 @@ class TraySmoke:
             if not icon:
                 return True
             self._check(
-                icon.endswith("icon-256.png"),
+                icon.endswith("tray-icon-256.png"),
                 "tray icon is using the normal asset",
             )
             attention.mark_attention()
@@ -365,7 +365,7 @@ class TraySmoke:
             if (
                 window._tray is not None
                 and window._tray.attention
-                and self._tray_icon_name().endswith("icon-256-attention.png")
+                and self._tray_icon_name().endswith("tray-icon-256-attention.png")
             ):
                 self._check(True, "attention marker switches the tray icon")
                 self._check(True, "tray icon switches to the attention asset")
@@ -390,7 +390,7 @@ class TraySmoke:
                 window.get_visible()
                 and window.stack.get_visible_child_name() == "web"
                 and not window._starting
-                and self._tray_icon_name().endswith("icon-256.png")
+                and self._tray_icon_name().endswith("tray-icon-256.png")
             ):
                 self._check(True, "tray Open shows the window and the UI loads")
                 self._check(

@@ -18,11 +18,14 @@ Chromium, no browser tab.
 
 ![DeepSeek Harness Desktop running the DSH Plugins page in a native GTK window](docs/screenshot.png)
 
-> **Status:** 0.4.1, Linux only. Tested against DSH `0.3.0-rc.4` on Fedora 45
+> **Status:** 0.4.2, Linux only. Tested against DSH `0.3.0-rc.4` on Fedora 45
 > with GTK 3.24, WebKitGTK 2.54 and Firefox 162. This is an unofficial shell;
 > it is not published or endorsed by DeepSeek.
 >
-> 0.4.1 adds a sticky attention badge to the tray icon: when a background
+> 0.4.2 simplifies the tray icon: a borderless white fish that turns orange for
+> attention, matching the surrounding monochrome tray icons.
+>
+> 0.4.1 adds sticky tray attention: when a background
 > notification arrives while the desktop window is hidden, the tray icon
 > changes until you open the window. See **Tray attention** below.
 >
@@ -31,7 +34,8 @@ Chromium, no browser tab.
 > an optional DSH background notification plugin, and a curated desktop plugin
 > index. The app's managed and background hosts still bind loopback only.
 >
-> Release notes: [0.4.1](docs/releases/v0.4.1.md),
+> Release notes: [0.4.2](docs/releases/v0.4.2.md),
+> [0.4.1](docs/releases/v0.4.1.md),
 > [0.4.0](docs/releases/v0.4.0.md), [0.3.0](docs/releases/v0.3.0.md).
 
 ## Why this exists
@@ -460,8 +464,10 @@ use the Background Host dialog to stop and disable it.
 
 When the background notification plugin shows **Turn completed**, **Turn
 failed** or **Approval needed** while the desktop window is hidden, it also
-asks a running desktop app to light its tray icon. The icon switches to a
-badged (orange-dot) version and stays that way until you open the window.
+asks a running desktop app to light its tray icon. The normal tray icon is a
+borderless white fish; it turns orange and stays that way until you open the
+window.
+
 The marker is a content-free flag in the private runtime directory
 (`$XDG_RUNTIME_DIR/dsh-desktop/attention`). The desktop app only accepts it
 while the plugin confirms that the app is still running.
@@ -469,9 +475,9 @@ while the plugin confirms that the app is still running.
 This needs the desktop app process to be alive, which is exactly the case
 with close-to-tray (or with a window hidden to the tray). If the app is fully
 closed and only the background Host service runs, there is no tray icon to
-change; the normal desktop notification still appears. The badge clears as
-soon as the window becomes visible. A WebKit notification delivered while the
-window is hidden also lights the tray icon in the same way.
+change; the normal desktop notification still appears. The icon returns to
+white as soon as the window becomes visible. A WebKit notification delivered
+while the window is hidden also turns it orange in the same way.
 
 ## Desktop notifications
 
@@ -495,7 +501,8 @@ invent its own event notifications while the window is open. You can turn the
 shell layer off with **Desktop Integration → Show desktop notifications while
 the window is open**; notification permission requests are then denied as well.
 If such a notification arrives while the window is hidden, the shell also sets
-the tray attention marker; the badge clears when the window becomes visible.
+the tray attention marker; the icon returns to white when the window becomes
+visible.
 
 ### Window hidden or closed
 
@@ -754,10 +761,10 @@ single-instance by design.
   informational and do not approve or deny anything. Session titles are
   opt-in (`nameSource: session`); the default uses the workspace/
   working-directory name.
-- **The tray attention badge follows the desktop app.** With close-to-tray it
+- **The tray attention icon follows the desktop app.** With close-to-tray it
   stays visible while the shell runs in the tray. If the app is fully closed,
-  only the background Host runs and there is no tray icon to badge; the normal
-  desktop notification is the only indication.
+  only the background Host runs and there is no tray icon to change; the
+  normal desktop notification is the only indication.
 - **The background Host dialog needs a working user systemd manager.** Without
   one it explains the limitation and leaves the app usable in managed mode.
   Installing system packages and DSH is always left to you; setup only shows

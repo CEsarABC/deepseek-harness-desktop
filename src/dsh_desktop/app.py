@@ -956,8 +956,8 @@ class DesktopIntegrationDialog(Gtk.Dialog):
         notify_desc = _make_label(
             "DSH-origin WebKit notifications become native notifications; clicking one "
             "focuses the app. Non-DSH origins are denied. When the window is hidden, "
-            "notifications come from the optional DSH notification plugin and light "
-            "the tray badge until you open the window.",
+            "notifications come from the optional DSH notification plugin and turn "
+            "the tray icon orange until you open the window.",
             style_class="dim-label",
             wrap=True,
             max_chars=90,

@@ -219,12 +219,12 @@ hides the window and returns True; otherwise it keeps the original quit path.
 A managed Host therefore survives a tray hide until **Quit**, while a
 background Host service is independent of either path.
 
-The tray also has an attention variant (`icon-256-attention.png`, the fish icon
-with an orange badge). `TrayIndicator.set_attention()` switches between the
-normal and badged icons and matching title. The window publishes `app.pid`
+The tray uses borderless fish icons: `tray-icon-256.png` is white and
+`tray-icon-256-attention.png` is orange. `TrayIndicator.set_attention()`
+switches between them and the matching title. The window publishes `app.pid`
 while it exists and checks the content-free `attention` marker on each host
-monitor tick; a hidden window with that marker shows the badge, and any map
-event clears both the marker and the badge. This is what makes background
+monitor tick; a hidden window with that marker shows the orange icon, and any
+map event clears both the marker and the orange color. This is what makes background
 notifications visible in the tray after the short desktop popup has gone.
 
 ### Notifications
@@ -240,7 +240,7 @@ map key. Activating it presents the window and calls the original WebKit
 notification's `clicked()`, so the page's onclick handler runs too.
 Notification permission requests are denied while the window-open opt-out is
 active. If a Web notification is delivered while the window is hidden, the
-shell also writes the `attention` marker so the tray badge reflects it.
+shell also writes the `attention` marker so the tray icon turns orange.
 
 The window-closed layer is a separate DSH Host bundle in
 [CEsarABC/dsh-desktop-notifications](https://github.com/CEsarABC/dsh-desktop-notifications).
@@ -258,8 +258,8 @@ receives the plugin's notifications, while a visible window does not get
 duplicates. The plugin checks a separate `app.pid` marker for the lifetime of
 the desktop window and, after notifying, writes the content-free `attention`
 marker. The app clears it when the window becomes visible or exits. If the app
-is fully closed there is no app marker and no tray to badge; only the normal
-notification is sent.
+is fully closed there is no app marker and no tray icon to recolor; only the
+normal notification is sent.
 
 ### Curated plugin index
 
@@ -413,7 +413,7 @@ window is destroyed, so no blank helper windows linger after sign-in.
   close-to-tray / login / notification preferences. A visible window writes
   the `shell.pid` presence marker; map/unmap events keep it in sync. The
   window also publishes `app.pid` for its lifetime and watches the `attention`
-  flag for the tray badge.
+  flag for the tray icon color.
 - SIGINT/SIGTERM are converted to an application quit by a GLib Unix signal
   source.
 

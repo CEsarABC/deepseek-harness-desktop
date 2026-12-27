@@ -105,6 +105,17 @@ class TrayModelTests(unittest.TestCase):
         self.assertNotEqual(paths.TRAY_ICON_PATH, paths.TRAY_ICON_ATTENTION_PATH)
         self.assertGreater(paths.TRAY_ICON_ATTENTION_PATH.stat().st_size, 1000)
 
+    def test_tray_icons_are_borderless_monochrome_assets(self):
+        normal = (paths.ASSETS_DIR / "tray-icon.svg").read_text(encoding="utf-8")
+        attention = (paths.ASSETS_DIR / "tray-icon-attention.svg").read_text(
+            encoding="utf-8"
+        )
+        for svg in (normal, attention):
+            self.assertIn("<path", svg)
+            self.assertNotIn("<rect", svg, "the tray icon must have no background")
+        self.assertIn('fill="#ffffff"', normal)
+        self.assertIn('fill="#ffb020"', attention)
+
 
 if __name__ == "__main__":
     unittest.main()

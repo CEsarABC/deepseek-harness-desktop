@@ -35,7 +35,7 @@ BIN_LINK="$BIN_HOME/dsh-desktop"
 SYSTEMD_USER_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
 HOST_UNIT="$SYSTEMD_USER_DIR/dsh-desktop-host.service"
 
-for file in bin/dsh-desktop bin/dsh-desktop-host run.sh src/dsh_desktop assets/icon.svg assets/icon-256.png assets/style.css README.md LICENSE NOTICE Makefile docs tools tests assets/dev.harness.DshDesktop.desktop.in assets/dsh-desktop-host.service.in; do
+for file in bin/dsh-desktop bin/dsh-desktop-host run.sh src/dsh_desktop assets/icon.svg assets/icon-256.png assets/tray-icon-256.png assets/tray-icon-256-attention.png assets/style.css README.md LICENSE NOTICE Makefile docs tools tests assets/dev.harness.DshDesktop.desktop.in assets/dsh-desktop-host.service.in; do
     if [ ! -e "$DIR/$file" ]; then
         echo "dsh-desktop: source file missing: $DIR/$file" >&2
         exit 1
