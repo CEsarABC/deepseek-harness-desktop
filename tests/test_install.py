@@ -92,6 +92,8 @@ class InstallScriptTests(unittest.TestCase):
         self.assertTrue((install_dir / "bin" / "dsh-desktop-host").is_file())
         self.assertTrue(os.access(install_dir / "bin" / "dsh-desktop-host", os.X_OK))
         self.assertTrue((self.bin / "dsh-desktop").is_symlink())
+        for asset in ("tray-icon-256.png", "tray-icon-256-attention.png"):
+            self.assertTrue((install_dir / "assets" / asset).is_file(), asset)
 
         unit = self.config / "systemd" / "user" / "dsh-desktop-host.service"
         self.assertTrue(unit.is_file())
@@ -115,7 +117,7 @@ class InstallScriptTests(unittest.TestCase):
             timeout=15,
         )
         self.assertEqual(version.returncode, 0, version.stderr)
-        self.assertIn("dsh-desktop 0.4.1", version.stdout)
+        self.assertIn("dsh-desktop 0.4.2", version.stdout)
 
         uninstall = subprocess.run(
             [str(ROOT / "uninstall.sh")],
