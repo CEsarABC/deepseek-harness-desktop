@@ -1,6 +1,7 @@
 # Roadmap
 
-Status: v0.3 and v0.4 released (0.3.0 and 0.4.0) · current release: v0.4.0 ·
+Status: v0.3 and v0.4 released (0.3.0 and 0.4.0); 0.4.1 follow-up released ·
+current release: v0.4.1 ·
 last updated: 2026-12-27
 
 DeepSeek Harness Desktop is a native Linux shell for DeepSeek Harness. This
@@ -316,6 +317,10 @@ installs; entries have licenses checked; docs explain the trust caveats.
   the reviewed notification plugin; the app never installs plugins or adds
   index sources.
 - Version bumps remain per release: v0.3.0 and v0.4.0.
+- Post-release 0.4.1 adds a sticky tray attention badge: the notification
+  plugin writes a content-free attention marker when it notifies while the
+  desktop app process is running, and the app clears the badge when its window
+  opens. This is a patch follow-up and does not add roadmap scope.
 
 ## Open questions
 

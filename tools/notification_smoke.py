@@ -2,11 +2,12 @@
 """End-to-end check for the shell's WebKit-to-native notification bridge.
 
 Serves a tiny local page with the Web Notifications API, attaches the real app
-to it, asks for permission, creates a notification, and verifies that the app
-turns it into a native Gio.Notification.  It then simulates the native click
-and verifies that the page's ``onclick`` ran and the window became visible.
-Finally it checks the per-window notification opt-out and the shell-presence
-marker used by the background DSH plugin.
+to it, asks for permission, hides the window, creates a notification, and
+verifies that the app turns it into a native Gio.Notification and sets the tray
+attention marker.  It then simulates the native click and verifies that the
+page's ``onclick`` ran, the window became visible and the attention marker was
+cleared.  Finally it checks the per-window notification opt-out and the
+shell-presence marker used by the background DSH plugin.
 
 Run from a graphical session:
 
@@ -33,7 +34,7 @@ gi.require_version("WebKit2", "4.1")
 from gi.repository import GLib  # noqa: E402
 
 import dsh_desktop.app as appmod  # noqa: E402
-from dsh_desktop import notify, presence  # noqa: E402
+from dsh_desktop import attention, notify, presence  # noqa: E402
 from dsh_desktop.cli import parse_args  # noqa: E402
 
 PAGE = """<!doctype html>
@@ -193,6 +194,14 @@ class NotificationSmoke:
         code = int(self.app.run([sys.argv[0]]) or 0)
         presence_removed = not presence.shell_presence_path().exists()
         self._check(presence_removed, "shell presence marker is removed on shutdown")
+        self._check(
+            not presence.app_presence_path().exists(),
+            "app lifetime marker is removed on shutdown",
+        )
+        self._check(
+            not attention.has_attention(),
+            "attention marker is removed on shutdown",
+        )
         self._restore()
         if self.failed or code != 0:
             print("[notification-smoke] FAILED", flush=True)
@@ -239,6 +248,9 @@ class NotificationSmoke:
             return True
 
         if self.phase == "fire":
+            if window.get_visible():
+                window.hide()
+                return True
             self._eval(
                 "fireNotification('Smoke title', 'Smoke body token=smoke-secret')",
                 self._fire_result,
@@ -260,8 +272,11 @@ class NotificationSmoke:
                 )
                 self.click_key = next(iter(self.app._web_notifications), "")
                 self._check(bool(self.click_key), "WebKit notification was kept for click")
+                self._check(
+                    attention.has_attention(),
+                    "hidden-window notification sets the tray attention marker",
+                )
                 self.phase = "wait_click"
-                window.hide()
                 GLib.timeout_add(
                     300,
                     lambda: self._activate_click(self.click_key) or False,
@@ -279,6 +294,10 @@ class NotificationSmoke:
 
         if self.phase == "wait_click_count":
             self.phase = "disable"
+            self._check(
+                not attention.has_attention(),
+                "native click clears the tray attention marker",
+            )
             window._state.notifications_enabled = False
             count = len(self.seen)
             self._optout_count = count

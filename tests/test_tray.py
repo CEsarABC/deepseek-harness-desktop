@@ -3,7 +3,7 @@ from __future__ import annotations
 import unittest
 from unittest import mock
 
-from dsh_desktop import tray
+from dsh_desktop import paths, tray
 
 
 class TrayModelTests(unittest.TestCase):
@@ -61,8 +61,49 @@ class TrayModelTests(unittest.TestCase):
             return_value=tray.TrayAvailability(False, None, "no tray", False),
         ):
             indicator, reason = tray.create_tray_indicator("icon.png", object())
-        self.assertIsNone(indicator)
-        self.assertEqual(reason, "no tray")
+            self.assertIsNone(indicator)
+            self.assertEqual(reason, "no tray")
+
+    def test_attention_switches_the_icon_and_title(self):
+        class FakeIndicator:
+            def __init__(self):
+                self.icon = None
+                self.label = None
+
+            def set_icon_full(self, icon, label):
+                self.icon = icon
+                self.label = label
+
+            def set_title(self, label):
+                self.label = label
+
+        class FakeStatus:
+            PASSIVE = "passive"
+
+        class FakeModule:
+            IndicatorStatus = FakeStatus
+
+        fake = FakeIndicator()
+        indicator = tray.TrayIndicator(
+            indicator=fake,
+            module=FakeModule,
+            backend="AppIndicator3",
+            menu=None,
+            icon_path="normal.png",
+            attention_icon_path="attention.png",
+        )
+        indicator.set_attention(True)
+        self.assertEqual(fake.icon, "attention.png")
+        self.assertIn("new activity", fake.label)
+        indicator.set_attention(False)
+        self.assertEqual(fake.icon, "normal.png")
+        self.assertEqual(fake.label, "DeepSeek Harness")
+
+    def test_attention_icon_asset_exists(self):
+        self.assertTrue(paths.TRAY_ICON_PATH.is_file())
+        self.assertTrue(paths.TRAY_ICON_ATTENTION_PATH.is_file())
+        self.assertNotEqual(paths.TRAY_ICON_PATH, paths.TRAY_ICON_ATTENTION_PATH)
+        self.assertGreater(paths.TRAY_ICON_ATTENTION_PATH.stat().st_size, 1000)
 
 
 if __name__ == "__main__":

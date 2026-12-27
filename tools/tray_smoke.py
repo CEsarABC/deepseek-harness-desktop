@@ -33,7 +33,7 @@ from gi.repository import GLib, Gtk  # noqa: E402
 from gi.repository import Gio  # noqa: E402
 
 import dsh_desktop.app as appmod  # noqa: E402
-from dsh_desktop import autostart, presence, service_manage  # noqa: E402
+from dsh_desktop import attention, autostart, presence, service_manage  # noqa: E402
 from dsh_desktop.cli import parse_args  # noqa: E402
 
 
@@ -235,6 +235,40 @@ class TraySmoke:
         except Exception:
             return []
 
+    def _connection_pid(self, bus: str) -> int | None:
+        try:
+            connection = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+            result = connection.call_sync(
+                "org.freedesktop.DBus",
+                "/org/freedesktop/DBus",
+                "org.freedesktop.DBus",
+                "GetConnectionUnixProcessID",
+                GLib.Variant("(s)", (bus,)),
+                GLib.VariantType.new("(u)"),
+                Gio.DBusCallFlags.NONE,
+                2000,
+                None,
+            )
+            return int(result.unpack()[0])
+        except Exception:
+            return None
+
+    def _tray_item(self) -> str | None:
+        for item in self._registered_items():
+            bus, _, _object_path = item.partition("/")
+            if bus and self._connection_pid(bus) == os.getpid():
+                return item
+        return None
+
+    def _tray_icon_name(self) -> str:
+        window = self.window
+        if window is None or window._tray is None:
+            return ""
+        try:
+            return str(window._tray.indicator.get_icon() or "")
+        except Exception:
+            return ""
+
     # -------------------------------------------------------------- sequence
     def run(self) -> int:
         GLib.timeout_add(250, self._poll)
@@ -243,6 +277,14 @@ class TraySmoke:
         self._check(
             not presence.shell_presence_path().exists(),
             "shell presence marker removed on shutdown",
+        )
+        self._check(
+            not presence.app_presence_path().exists(),
+            "app lifetime marker removed on shutdown",
+        )
+        self._check(
+            not attention.has_attention(),
+            "attention marker removed on shutdown",
         )
         self._restore()
         if self.failed or code != 0:
@@ -269,8 +311,7 @@ class TraySmoke:
                 self._finish()
                 return False
             if window._tray is not None and not window.get_visible():
-                registered = self._registered_items()
-                if not any("dsh_desktop" in item for item in registered):
+                if self._tray_item() is None:
                     return True
                 self._check(True, "tray indicator created")
                 if window._tray is None:
@@ -281,7 +322,10 @@ class TraySmoke:
                     window._tray.backend in {"AppIndicator3", "AyatanaAppIndicator3"},
                     f"using a StatusNotifier backend ({window._tray.backend})",
                 )
-                self._check(True, "tray item is registered with the StatusNotifier watcher")
+                self._check(
+                    self._tray_item() is not None,
+                    "tray item is registered with the StatusNotifier watcher",
+                )
                 self._check(
                     not window.get_visible(),
                     "--minimized started with the window hidden in the tray",
@@ -295,8 +339,39 @@ class TraySmoke:
                     "close-to-tray preference is active",
                 )
                 self._check(
+                    presence.app_presence_path().exists(),
+                    "app lifetime marker is published while hidden",
+                )
+                self._check(
                     self.unit_installed.is_file(),
                     "fake background unit was installed for the tray actions",
+                )
+                self.phase = "wait_normal_icon"
+            return True
+
+        if self.phase == "wait_normal_icon":
+            icon = self._tray_icon_name()
+            if not icon:
+                return True
+            self._check(
+                icon.endswith("icon-256.png"),
+                "tray icon is using the normal asset",
+            )
+            attention.mark_attention()
+            self.phase = "wait_attention"
+            return True
+
+        if self.phase == "wait_attention":
+            if (
+                window._tray is not None
+                and window._tray.attention
+                and self._tray_icon_name().endswith("icon-256-attention.png")
+            ):
+                self._check(True, "attention marker switches the tray icon")
+                self._check(True, "tray icon switches to the attention asset")
+                self._check(
+                    attention.has_attention(),
+                    "attention marker stays until the window opens",
                 )
                 self.phase = "wait_open"
                 self._activate_menu("Open")
@@ -315,12 +390,22 @@ class TraySmoke:
                 window.get_visible()
                 and window.stack.get_visible_child_name() == "web"
                 and not window._starting
+                and self._tray_icon_name().endswith("icon-256.png")
             ):
                 self._check(True, "tray Open shows the window and the UI loads")
                 self._check(
                     presence.shell_presence_path().exists(),
                     "showing the window publishes the shell-presence marker",
                 )
+                self._check(
+                    not window._tray.attention,
+                    "opening the window clears the tray attention",
+                )
+                self._check(
+                    not attention.has_attention(),
+                    "opening the window removes the attention marker",
+                )
+                self._check(True, "opening the window restores the normal tray icon")
                 self.phase = "wait_browser"
                 self._activate_menu("Open Host in browser")
             return True

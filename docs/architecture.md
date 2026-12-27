@@ -219,6 +219,14 @@ hides the window and returns True; otherwise it keeps the original quit path.
 A managed Host therefore survives a tray hide until **Quit**, while a
 background Host service is independent of either path.
 
+The tray also has an attention variant (`icon-256-attention.png`, the fish icon
+with an orange badge). `TrayIndicator.set_attention()` switches between the
+normal and badged icons and matching title. The window publishes `app.pid`
+while it exists and checks the content-free `attention` marker on each host
+monitor tick; a hidden window with that marker shows the badge, and any map
+event clears both the marker and the badge. This is what makes background
+notifications visible in the tray after the short desktop popup has gone.
+
 ### Notifications
 
 The shell connects WebKit's `show-notification` signal for every WebView. The
@@ -231,7 +239,8 @@ keeps a bounded map of WebKit notification objects and sends a
 map key. Activating it presents the window and calls the original WebKit
 notification's `clicked()`, so the page's onclick handler runs too.
 Notification permission requests are denied while the window-open opt-out is
-active.
+active. If a Web notification is delivered while the window is hidden, the
+shell also writes the `attention` marker so the tray badge reflects it.
 
 The window-closed layer is a separate DSH Host bundle in
 [CEsarABC/dsh-desktop-notifications](https://github.com/CEsarABC/dsh-desktop-notifications).
@@ -246,7 +255,11 @@ turned off field by field. Presence coordination uses `presence.py`'s
 and the plugin suppresses itself only while the marker names a live
 `dsh_desktop` process. A window hidden in the tray or closed therefore
 receives the plugin's notifications, while a visible window does not get
-duplicates.
+duplicates. The plugin checks a separate `app.pid` marker for the lifetime of
+the desktop window and, after notifying, writes the content-free `attention`
+marker. The app clears it when the window becomes visible or exits. If the app
+is fully closed there is no app marker and no tray to badge; only the normal
+notification is sent.
 
 ### Curated plugin index
 
@@ -398,7 +411,9 @@ window is destroyed, so no blank helper windows linger after sign-in.
 - Window size, maximized state and zoom are persisted to the XDG config
   directory with mode 0600, together with `setup_complete`, the tray /
   close-to-tray / login / notification preferences. A visible window writes
-  the `shell.pid` presence marker; map/unmap events keep it in sync.
+  the `shell.pid` presence marker; map/unmap events keep it in sync. The
+  window also publishes `app.pid` for its lifetime and watches the `attention`
+  flag for the tray badge.
 - SIGINT/SIGTERM are converted to an application quit by a GLib Unix signal
   source.
 
@@ -423,7 +438,10 @@ window is destroyed, so no blank helper windows linger after sign-in.
 - The optional tray uses the desktop's StatusNotifier D-Bus host and adds no
   listening port. The window-open presence marker is mode 0600 in the same
   private runtime directory and names only a PID; the plugin verifies both
-  liveness and the `dsh_desktop` command line before trusting it.
+  liveness and the `dsh_desktop` command line before trusting it. The
+  window-lifetime `app.pid` and the content-free `attention` flag use the same
+  directory and mode. The app ignores a symlinked attention flag and refuses to
+  write through one.
 - Desktop notification text is redacted for URLs and token-like values. The
   window-open layer can be disabled in Desktop Integration, and the background
   DSH plugin shows only an event label plus a workspace/session name by
