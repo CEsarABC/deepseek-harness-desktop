@@ -100,6 +100,9 @@ class InstallScriptTests(unittest.TestCase):
         self.assertIn("--port 3088 --profile web --cwd %h", unit_text)
         self.assertIn("Restart=on-failure", unit_text)
         self.assertTrue(self.state.exists())
+        autostart = self.config / "autostart" / "dev.harness.DshDesktop.desktop"
+        autostart.parent.mkdir(parents=True)
+        autostart.write_text("[Desktop Entry]\nType=Application\n", encoding="utf-8")
         calls = self.log.read_text(encoding="utf-8")
         self.assertIn("enable dsh-desktop-host.service", calls)
         self.assertIn("start dsh-desktop-host.service", calls)
@@ -112,7 +115,7 @@ class InstallScriptTests(unittest.TestCase):
             timeout=15,
         )
         self.assertEqual(version.returncode, 0, version.stderr)
-        self.assertIn("dsh-desktop 0.3.0", version.stdout)
+        self.assertIn("dsh-desktop 0.4.0", version.stdout)
 
         uninstall = subprocess.run(
             [str(ROOT / "uninstall.sh")],
@@ -127,6 +130,7 @@ class InstallScriptTests(unittest.TestCase):
         self.assertFalse((self.bin / "dsh-desktop").exists())
         self.assertFalse(unit.exists())
         self.assertFalse(self.state.exists())
+        self.assertFalse(autostart.exists())
         calls = self.log.read_text(encoding="utf-8")
         self.assertIn("disable --now dsh-desktop-host.service", calls)
 

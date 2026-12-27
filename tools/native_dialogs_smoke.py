@@ -111,6 +111,7 @@ class DialogSmoke:
         )
         self.original_config_home = os.environ.get("XDG_CONFIG_HOME")
         os.environ["XDG_CONFIG_HOME"] = str(self.config_home)
+        appmod.APP_ID = f"dev.harness.DshDesktop.Smoke{os.getpid()}"
         self.upload = Path(self.tmp.name) / "dsh-upload-probe.txt"
         self.download = Path(self.tmp.name) / "dsh-download-probe.txt"
         self.upload.write_text("upload body", encoding="utf-8")

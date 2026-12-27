@@ -35,6 +35,7 @@ class SetupSmoke:
         self.config_home = Path(self.tmp.name) / "config"
         self.original_config_home = os.environ.get("XDG_CONFIG_HOME")
         os.environ["XDG_CONFIG_HOME"] = str(self.config_home)
+        appmod.APP_ID = f"dev.harness.DshDesktop.Smoke{os.getpid()}"
         self.dsh_path = Path(self.tmp.name) / "fake-dsh"
         self.app = appmod.HarnessApplication(
             parse_args(
@@ -165,4 +166,3 @@ class SetupSmoke:
 
 if __name__ == "__main__":
     raise SystemExit(SetupSmoke().run())
-

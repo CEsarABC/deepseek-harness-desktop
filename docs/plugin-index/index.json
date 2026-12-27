@@ -1,0 +1,68 @@
+{
+  "format": 1,
+  "title": {
+    "en": "DeepSeek Harness Desktop plugins",
+    "zh": "DeepSeek Harness 桌面插件"
+  },
+  "description": {
+    "en": "A small, reviewed set of DSH bundles for the DeepSeek Harness Desktop shell. Nothing here is installed automatically.",
+    "zh": "为 DeepSeek Harness 桌面外壳精选的 DSH 插件包，不会自动安装任何内容。"
+  },
+  "metadata": {
+    "categories": {
+      "desktop": {
+        "title": {
+          "en": "Desktop",
+          "zh": "桌面"
+        }
+      }
+    },
+    "labels": {
+      "notifications": {
+        "title": {
+          "en": "Notifications",
+          "zh": "通知"
+        }
+      }
+    }
+  },
+  "plugins": [
+    {
+      "name": "@cesarabc/dsh-desktop-notifications",
+      "title": {
+        "en": "Desktop notifications",
+        "zh": "桌面通知"
+      },
+      "description": {
+        "en": "Sends a desktop notification for completed turns, failures and pending approvals when the DeepSeek Harness desktop window is hidden or closed. Shows only an event label and the session or workspace name, never message text or tokens.",
+        "zh": "当 DeepSeek Harness 桌面窗口隐藏或关闭时，为已完成的回合、失败和待审批发送桌面通知。只显示事件名称和会话或工作区名称，不显示消息正文或令牌。"
+      },
+      "icon": "icons/dsh-desktop-notifications.svg",
+      "author": "CEsarABC",
+      "homepage": "https://github.com/CEsarABC/dsh-desktop-notifications#readme",
+      "repository": {
+        "url": "https://github.com/CEsarABC/dsh-desktop-notifications"
+      },
+      "metadata": {
+        "category": "desktop",
+        "labels": [
+          "notifications"
+        ]
+      },
+      "versions": [
+        {
+          "version": "0.1.0",
+          "publishTimestamp": 1798375339,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/CEsarABC/dsh-desktop-notifications",
+            "commit": "4f8d945bbe5b15c5bf4629789fb413e23eee3c3a"
+          },
+          "engines": {
+            "dsh": "^0.3.0-rc.4"
+          }
+        }
+      ]
+    }
+  ]
+}

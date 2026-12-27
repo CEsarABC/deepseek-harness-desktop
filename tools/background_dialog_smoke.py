@@ -96,6 +96,7 @@ class BackgroundDialogSmoke:
         self.original_env = {key: os.environ.get(key) for key in self.env_updates}
         os.environ.update(self.env_updates)
 
+        appmod.APP_ID = f"dev.harness.DshDesktop.Smoke{os.getpid()}"
         self.app = appmod.HarnessApplication(
             parse_args(["--cwd", "/tmp", "--port", "0", "--no-background"])
         )

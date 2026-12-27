@@ -382,6 +382,35 @@ def restart_service(*, wait_seconds: float = DEFAULT_WAIT_SECONDS) -> ServiceRes
     return _failure("restart", _readiness_message(reason), systemd_hints())
 
 
+def stop_service(*, wait_seconds: float = DEFAULT_WAIT_SECONDS) -> ServiceResult:
+    """Stop the user unit without changing whether it starts at login."""
+
+    available, availability_message = systemd_available()
+    if not available:
+        return _failure("stop", availability_message)
+    if not is_installed():
+        return _failure("stop", "The background host service is not installed.")
+    result = _run_systemctl("stop", SERVICE_NAME)
+    if not result.ok:
+        return _failure(
+            "stop",
+            "Could not stop dsh-desktop-host.service.",
+            systemd_hints(),
+        )
+    if not _wait_stopped(wait_seconds):
+        return _failure(
+            "stop",
+            "The background host service is still running after the stop request.",
+            systemd_hints(),
+        )
+    return ServiceResult(
+        True,
+        "stop",
+        "The background host service is stopped.",
+        service_status(),
+    )
+
+
 def disable_service(*, wait_seconds: float = DEFAULT_WAIT_SECONDS) -> ServiceResult:
     available, availability_message = systemd_available()
     if not available:
@@ -485,4 +514,3 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
-

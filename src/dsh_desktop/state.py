@@ -20,6 +20,10 @@ class UiState:
     maximized: bool = False
     zoom: float = 1.0
     setup_complete: bool = False
+    tray_enabled: bool = False
+    close_to_tray: bool = False
+    start_at_login: bool = False
+    notifications_enabled: bool = True
 
     def normalized(self) -> "UiState":
         """Clamp values loaded from an older or hand-edited state file."""
@@ -30,6 +34,10 @@ class UiState:
             maximized=bool(self.maximized),
             zoom=max(0.5, min(float(self.zoom), 2.0)),
             setup_complete=bool(self.setup_complete),
+            tray_enabled=bool(self.tray_enabled),
+            close_to_tray=bool(self.close_to_tray),
+            start_at_login=bool(self.start_at_login),
+            notifications_enabled=bool(self.notifications_enabled),
         )
 
     @classmethod
@@ -50,6 +58,10 @@ class UiState:
                 # have no setup marker; do not send those users through the
                 # first-run screen again unless a required check is failing.
                 setup_complete=data.get("setup_complete", True),
+                tray_enabled=data.get("tray_enabled", False),
+                close_to_tray=data.get("close_to_tray", False),
+                start_at_login=data.get("start_at_login", False),
+                notifications_enabled=data.get("notifications_enabled", True),
             ).normalized()
         except (TypeError, ValueError):
             return cls()
